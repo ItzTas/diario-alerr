@@ -4,8 +4,8 @@ description: >-
   File structure, module layering and persistence conventions for diario-alerr (a Rust monitor-hub
   monitor: tonic over the SDK, SeaORM on sqlx with sea-orm-migration, Postgres). Read this before
   creating or moving a module, integration test, test helper, migration or any config/scaffolding
-  file (Cargo.toml, rust-toolchain.toml, monitor.json, Dockerfile, compose.yaml, .github/,
-  .githooks/, .env.example), so new code lands where the rest already is.
+  file (Cargo.toml, rust-toolchain.toml, monitor.json, settings.json, Dockerfile, compose.yaml,
+  .github/, .githooks/, .env.example), so new code lands where the rest already is.
 ---
 
 # Project structure: diario-alerr
@@ -20,13 +20,14 @@ Everything is in English: identifiers, files, SQL, logs and user-facing text.
 .
 ├── Cargo.toml                 # package diario-alerr 2.3.0, edition 2024, lib + bin
 ├── Cargo.lock                 # committed; CI and the image build use --locked
-├── rust-toolchain.toml        # the SDK's channel at sdk-rust/v0.4.0, with rustfmt and clippy
+├── rust-toolchain.toml        # the SDK's channel at sdk-rust/v0.5.0, with rustfmt and clippy
 ├── monitor.json               # the manifest the hub reads: name diario, command diario-alerr monitor
+├── settings.json              # the declaration of the configuration the hub hands over; one field per setting
 ├── src/
-│   ├── main.rs                # "monitor" argument + hub cookie, logging, runtime, exit code
+│   ├── main.rs                # "monitor" argument + hub cookie, or "validate-settings"; logging, runtime, exit code
 │   ├── lib.rs                 # module declarations only
 │   ├── app.rs                 # start-up: config, pdftotext check, lock, PDF sweep, migrations, first-read seq, prepare, serve
-│   ├── config.rs              # Config from the environment, defaults and the Go release's messages
+│   ├── config.rs              # the configuration document: Document mirrors settings.json, every problem with its path, the Go release's messages
 │   ├── timestamp.rs           # Clock; parsing and formatting times with the Go release's rules
 │   ├── domain.rs              # Edition, Alert, gazette constants
 │   ├── text.rs                # normalize, find_terms, Hits, the snippet
@@ -61,7 +62,7 @@ Everything is in English: identifiers, files, SQL, logs and user-facing text.
 │   │   ├── proxy.rs           # PausingProxy: a TCP proxy that stops forwarding
 │   │   └── fake_gazette.rs  gazette_site.rs  pdf.rs  process.rs
 │   ├── gazette.rs  store.rs  migration.rs  monitor.rs  scheduler.rs  server.rs
-│   └── end_to_end.rs  entrypoint.rs  conformance.rs
+│   └── end_to_end.rs  entrypoint.rs  conformance.rs  settings.rs
 ├── .env.example               # every variable, for compose, the tests and a local monitor run
 ├── .githooks/                 # commit-msg (Conventional Commits) + pre-commit (cargo fmt, cargo test)
 ├── .github/workflows/         # docker.yml: fmt, clippy and tests against Postgres, then the GHCR image
@@ -184,6 +185,7 @@ database layer writes.
   two weeks old, after 2026-12-02.
 - The image builds on the build machine's platform with `cargo zigbuild` for
   `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. The final stage has only `COPY`
-  instructions, so no emulation is needed. `poppler-utils` is not in the image; the hub installs
+  instructions, so no emulation is needed. It copies `monitor.json` and `settings.json` into
+  `/monitor/`, next to the binary. `poppler-utils` is not in the image; the hub installs
   it from the `apk` list in `monitor.json`.
 - Never change the versions pinned in `.prototools`.

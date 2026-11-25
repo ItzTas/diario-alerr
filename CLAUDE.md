@@ -7,11 +7,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A monitor for monitor-hub. It watches the ALE/RR Official Gazette (the PDF editions published on
 `diarios.al.rr.leg.br`) for a list of names or registration numbers, and records an alert when one
 of them shows up. The hub reads those alerts as events and sends the notifications. The monitor is
-written in Rust on the monitor-hub SDK (`monitor-hub-sdk`, git tag `sdk-rust/v0.4.0`).
+written in Rust on the monitor-hub SDK (`monitor-hub-sdk`, git tag `sdk-rust/v0.5.0`).
 
-The image does not run on its own. It holds `/monitor/monitor.json` and `/monitor/diario-alerr`, and
-the hub's image build copies that directory in. Release `1.0.0` was a standalone Go service; its
-code is gone from the tree, and the tag `v1.0.0` stays as the reference for the golden vectors.
+The image does not run on its own. It holds `/monitor/monitor.json`, `/monitor/settings.json` and
+`/monitor/diario-alerr`, and the hub's image build copies that directory in. Release `1.0.0` was a
+standalone Go service; its code is gone from the tree, and the tag `v1.0.0` stays as the reference
+for the golden vectors.
 
 **Before creating or moving a module, test file, migration or any config/scaffolding file, read
 `.claude/skills/project-structure/SKILL.md`.** It holds the full layout and the persistence
@@ -66,9 +67,14 @@ skipping.
   start-up checks for it.
 - `sh` with `kill` for the tests that start the binary and signal it.
 - The conformance command for `tests/conformance.rs`: the binary named by `MONITOR_CONFORMANCE`,
-  or else `go install` of `monitor-conformance` at the SDK's Go tag `sdk-go/v0.6.0`, cached under
+  or else `go install` of `monitor-conformance` at the SDK's Go tag `sdk-go/v0.7.0`, cached under
   `~/.cache/monitor-hub/monitor-conformance/`. It fails a monitor whose `Watch` answers
   `UNIMPLEMENTED`.
+
+`tests/settings.rs` checks `settings.json` and `validate-settings` with the SDK testkit, which runs
+the hub's checks on the file and calls the validator in an empty environment. It also runs the
+validator on the variables, on a document passed on descriptor 3, and on addresses the start
+refuses.
 
 The tests of the `Watch` signals wait under a bounded `timeout` and never sleep. Most subscribe
 with `Notifier::subscribe` and wait on `changed()`; the end-to-end test reads the `Watch` stream.
@@ -85,17 +91,30 @@ reason to edit a vector.
 CI (`.github/workflows/docker.yml`) runs `cargo fmt --check`, clippy and `cargo test --locked`
 against a `postgres:18-alpine` service, with Go 1.27.2 and poppler installed. Then it builds the
 image for amd64 and arm64 and publishes it to `ghcr.io` on every run that is not a pull request:
-pushes to `main`, `v*` tags and manual runs. A `v*` tag gets the version tags (`2.3.0` and `2.3`),
+pushes to `main`, `v*` tags and manual runs. A `v*` tag gets the version tags (`2.4.0` and `2.4`),
 only the default branch moves `latest`, and every image gets a `sha-` tag.
 
 ## Configuration
 
-Under monitor-hub, set these on the hub with the `DIARIO__` prefix (`DIARIO__WATCH_TERMS` and so
-on). The hub removes the prefix before it starts the monitor. The monitor reads only its
-environment, never a `.env` file. `.env.example` lists every variable except `GAZETTE_API_URL`,
-which only the tests set.
+The monitor reads its configuration as one JSON document, which the SDK loads against
+`settings.json`. When `MONITOR_HUB_CONFIG_FD` names a descriptor, the monitor reads the document
+from it once and closes it. Otherwise the SDK builds the same document from the environment,
+taking each field from the variable its `env` names. The hub does not hand over a document yet
+(monitor-hub v0.3.0), so under the hub the monitor builds it from the variables. Set them in the
+hub's `.env` with the `DIARIO__` prefix (`DIARIO__WATCH_TERMS` and so on). The monitor gets each
+value without the prefix, and never reads a `.env` file itself. `.env.example` lists every
+variable except `GAZETTE_API_URL`, which only the tests set.
 
-- `DATABASE_URL` (required): the Postgres address, as
+`settings.json` declares five top-level fields, one per variable below. `Document` in
+`src/config.rs` mirrors it. A document with a key `settings.json` does not declare, or with a value
+of the wrong type, is refused with `the configuration document does not match settings.json`,
+which never quotes a value. A `database_url` that is neither a string nor null gets `must be
+string` instead. Every problem carries the path of its field.
+
+**A new setting is a new field in `settings.json` and a new field in `Document`.**
+`settings_json_and_the_document_agree` fails until the two agree.
+
+- `database_url`, from `DATABASE_URL` (required, secret): the Postgres address, as
   `postgres://user:password@host:port/database?sslmode=disable` (`postgresql://` works too). Put
   the host, port, user, password and database in the URL.
   - The password goes in the address or in a `password` query key. A URL without one, or with an
@@ -108,7 +127,8 @@ which only the tests set.
     Postgres ignores it.
   - Whatever else the URL leaves out, sqlx takes from the `PG*` variables (`PGPORT`, `PGUSER`,
     `PGDATABASE`, `PGOPTIONS`, `PGSSLMODE` and the rest), then the user from the system account.
-    Under the hub the `PG*` variables only arrive when set as `DIARIO__PG*`.
+    Under the hub the `PG*` variables only arrive when set as `DIARIO__PG*`. They are not fields
+    of `settings.json`: sqlx reads them from the environment.
   - The monitor connects without TLS. `sslmode=disable`, `allow` and `prefer` connect in plain
     text; `require`, `verify-ca` and `verify-full` fail at once.
   - These are refused with `DATABASE_URL is not a valid Postgres address`, which never repeats the
@@ -128,17 +148,29 @@ which only the tests set.
     `sslnegotiation` need TLS, and `target_session_attrs` needs a session check the monitor does not
     run.
   - An IPv6 host goes in brackets: `postgres://user:password@[::1]:5432/database`.
-- `WATCH_TERMS` (required): comma-separated names or registration numbers. Matching ignores case,
-  accents and repeated whitespace. The words of a name match in order with up to four words of
-  letters between them, so `Paulo Santos` also matches `PAULO HENRIQUE DE OLIVEIRA SANTOS`, but a
-  number or a comma in between stops it. A term with a digit is a registration number: leading
+- `watch_terms`, from `WATCH_TERMS` (required): a list of names or registration numbers, separated
+  by commas in the variable. Each item is trimmed and empty ones are dropped. A term too long to
+  match is reported at `watch_terms[k]`, where `k` is its index in the document. Matching ignores
+  case, accents and repeated whitespace. The words of a name match in order with up to four words
+  of letters between them, so `Paulo Santos` also matches `PAULO HENRIQUE DE OLIVEIRA SANTOS`, but
+  a number or a comma in between stops it. A term with a digit is a registration number: leading
   zeros and one `.`, `-`, `/` or space between characters are ignored, so `0034712k` also matches
   `34.712-K` and `34712/K`, but not `134712-K`.
-- `CHECK_INTERVAL_MINUTES` (default 30): a positive decimal number of minutes.
-- `START_AFTER`: when the first edition to consider was published. A date (`2006-01-02`), an
-  RFC 3339 timestamp, or a timestamp without a zone (`2006-01-02T15:04:05`, read as UTC). Only
-  used the first time, when the database has no state yet. Default: 72 hours before the start.
-- `GAZETTE_API_URL` overrides the gazette's media API address. Only the tests use it.
+- `check_interval_minutes`, from `CHECK_INTERVAL_MINUTES` (default 30, kept in `settings.json`): a
+  positive decimal number of minutes. The field is a string, so the monitor still reads it with the
+  Go release's number syntax.
+- `start_after`, from `START_AFTER`: when the first edition to consider was published. A date
+  (`2006-01-02`), an RFC 3339 timestamp, or a timestamp without a zone (`2006-01-02T15:04:05`, read
+  as UTC). Only used the first time, when the database has no state yet. Default: 72 hours before
+  the start. That default lives in the code, because it depends on the time of the first start and
+  no fixed value in `settings.json` can hold it.
+- `gazette_api_url`, from `GAZETTE_API_URL`: the gazette's media API address, with its default in
+  `settings.json`. Only the tests change it. It is declared `editable: false`, because on the hub's
+  settings page it would let anyone with access send the monitor's requests to any address on the
+  hub's network.
+
+`validate-settings` checks `database_url` with the same rules as the start (password, host, query
+keys), without connecting, once the rest of the configuration passes.
 
 The hub also passes `PATH`, `TZ`, `TMPDIR` and `MONITOR_HUB_DATA_DIR`. The monitor ignores `TZ`
 and keeps all its state in Postgres. Each PDF is downloaded to a temporary file in `TMPDIR`.
@@ -165,15 +197,23 @@ The Go matcher (`internal/gazette/match.go`, last changed in `764b330`) is the s
 
 ## Process contract
 
-- The hub starts `diario-alerr monitor` with its cookie variable. Started any other way, the binary
-  prints the SDK's `NOT_LAUNCHED_BY_HUB` text on stderr and exits 1.
+- The binary accepts two arguments. The hub starts `diario-alerr monitor` with its cookie
+  variable, and `diario-alerr validate-settings` runs with or without the cookie. Started any other
+  way, the binary prints the SDK's `NOT_LAUNCHED_BY_HUB` text on stderr and exits 1.
+- `diario-alerr validate-settings` reads the configuration the same way the start does, from the
+  descriptor or from the environment. It writes only `{"problems":[...]}` to stdout, each problem
+  with a `path` and a `message`, and exits 0 when the list is empty and 1 otherwise. When the
+  configuration passes, it refuses a database address the start would refuse, with the same text
+  and without connecting. It starts no logging and touches no database, network or `pdftotext`,
+  writes no file, and never writes the value of `DATABASE_URL`.
 - Stdout carries only the handshake line. Logs go to stderr as JSON lines.
-- Start-up reads the configuration, checks that `pdftotext -v` runs, takes the database writer
-  lock, removes leftover PDFs, applies the migrations with `sea-orm-migration` on the lock's
-  connection, opens the pool, reads the newest issued `seq` and the newest stored alert, and
-  prepares the monitor state, all before the handshake. Each connection attempt has 10 s, and
-  sqlx retries a refused connection within them. `pdftotext -v` has 5 s, and the whole sequence
-  has 45 s, because the hub kills a monitor that has not answered in 60 s.
+- Start-up reads the configuration and closes the descriptor, when there is one, before anything
+  else, so `pdftotext` never inherits the document. Then it checks that `pdftotext -v` runs, takes
+  the database writer lock, removes leftover PDFs, applies the migrations with `sea-orm-migration`
+  on the lock's connection, opens the pool, reads the newest issued `seq` and the newest stored
+  alert, and prepares the monitor state, all before the handshake. Each connection attempt has
+  10 s, and sqlx retries a refused connection within them. `pdftotext -v` has 5 s, and the whole
+  sequence has 45 s, because the hub kills a monitor that has not answered in 60 s.
 - The `pdftotext` check exists because nothing else runs it until a new edition arrives. A hub
   image without poppler, or with a broken one, shows up as a monitor that does not start instead of
   one that fails on the next edition.
@@ -185,9 +225,11 @@ The Go matcher (`internal/gazette/match.go`, last changed in `764b330`) is the s
   1 because of a configuration error, a failed start-up step or a lost database lock, it writes
   exactly one JSON `fatal` line at `error` level. Its `error` field holds the configuration error,
   names the start-up step that failed (for example `checking pdftotext: ...` or `acquiring the
-  database writer lock: ...`), or starts with `the database lock was lost`. A run outside the hub
-  and a failure to start logging or the async runtime also exit 1, without a `fatal` line. The hub
-  restarts the monitor with a backoff.
+  database writer lock: ...`), or starts with `the database lock was lost`. Several configuration
+  problems come together in that field, separated by `; `, in the order `DATABASE_URL`,
+  `WATCH_TERMS`, `CHECK_INTERVAL_MINUTES`, `START_AFTER`. A run outside the hub and a failure to
+  start logging or the async runtime also exit 1, without a `fatal` line. The hub restarts the
+  monitor with a backoff.
 - A query on the lock's connection every 0.5 s, with 10 s to answer, notices a lost lock (see
   Persistence). The reason after `the database lock was lost: ` is `the lock's connection failed:
   ...`, `the lock's connection did not answer within 10s` or `the lock's connection was replaced`.
