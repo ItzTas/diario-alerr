@@ -24,10 +24,9 @@ use support::{eventually, migrated_database, require_pdftotext, utc};
 const EXIT_LIMIT: Duration = Duration::from_secs(30);
 const STOP_LIMIT: Duration = Duration::from_secs(2);
 const UNREACHABLE_GAZETTE: &str = "http://127.0.0.1:9/media";
-const UNREACHABLE_DATABASE: &str = "postgres://diario:hunter2@127.0.0.1:1/diario";
 const SECRET: &str = "s3cr3t-marker";
 // Passes the address checks; the connection is refused, and sqlx retries it for 10 s.
-const REFUSING_DATABASE: &str = "postgres://diario:s3cr3t-marker@127.0.0.1:1/diario";
+const UNREACHABLE_DATABASE: &str = "postgres://diario:s3cr3t-marker@127.0.0.1:1/diario";
 const LOCK_STEP: &str = "acquiring the database writer lock: ";
 
 async fn connect(url: &str) -> Client {
@@ -44,31 +43,50 @@ fn path_text(dir: &TempDir) -> &str {
     dir.path().to_str().expect("a UTF-8 temporary directory")
 }
 
+// Failure messages print the output, so the password is checked first and redacted after.
+fn assert_no_secret(output: &str) {
+    assert!(
+        !output.contains(SECRET),
+        "the output carries the database password"
+    );
+}
+
+fn redacted(output: &str) -> String {
+    output.replace(SECRET, "<secret>")
+}
+
 fn assert_refused_before_the_handshake(exited: &Exited) {
-    assert_eq!(exited.status.code(), Some(1), "{}", exited.stderr);
-    assert_eq!(exited.stdout, "");
+    assert_no_secret(&exited.stdout);
+    assert_no_secret(&exited.stderr);
+    assert_eq!(
+        exited.status.code(),
+        Some(1),
+        "{}",
+        redacted(&exited.stderr)
+    );
+    assert_eq!(redacted(&exited.stdout), "");
 }
 
 fn single_error(exited: &Exited) -> Value {
     let errors = error_lines(&exited.stderr);
     let [error] = &errors[..] else {
-        panic!("expected one error line:\n{}", exited.stderr);
+        panic!("expected one error line:\n{}", redacted(&exited.stderr));
     };
     error.clone()
 }
 
 fn fatal_error(stderr: &str) -> String {
-    assert!(!stderr.contains(SECRET), "{stderr}");
+    assert_no_secret(stderr);
     let errors = error_lines(stderr);
     let Some(fatal) = errors.iter().find(|line| line["@message"] == "fatal") else {
-        panic!("expected a fatal line:\n{stderr}");
+        panic!("expected a fatal line:\n{}", redacted(stderr));
     };
     fatal["error"].as_str().expect("an error field").to_owned()
 }
 
 fn starting_document() -> Value {
     json!({
-        "database_url": REFUSING_DATABASE,
+        "database_url": UNREACHABLE_DATABASE,
         "watch_terms": ["PAULO SANTOS", "0034712k"],
         "check_interval_minutes": "0.5",
         "start_after": "",
@@ -96,9 +114,12 @@ fn run_with_document(document: &Value, path: OsString, env: &[(&str, &str)]) -> 
 }
 
 fn refused_with_document(exited: &RawExited) -> String {
+    let stdout = String::from_utf8_lossy(&exited.stdout);
     let stderr = String::from_utf8_lossy(&exited.stderr);
-    assert_eq!(exited.status.code(), Some(1), "{stderr}");
-    assert!(exited.stdout.is_empty(), "{stderr}");
+    assert_no_secret(&stdout);
+    assert_no_secret(&stderr);
+    assert_eq!(exited.status.code(), Some(1), "{}", redacted(&stderr));
+    assert_eq!(redacted(&stdout), "");
     fatal_error(&stderr)
 }
 
@@ -142,9 +163,10 @@ fn config_error_exits_before_the_handshake() {
     assert_refused_before_the_handshake(&exited);
     let error = single_error(&exited);
     assert_eq!(
-        error["error"], "DATABASE_URL is empty: set the Postgres address",
+        error["error"],
+        "DATABASE_URL is empty: set the Postgres address",
         "{}",
-        exited.stderr
+        redacted(&exited.stderr)
     );
 }
 
@@ -157,7 +179,7 @@ fn the_variables_of_today_still_start_the_monitor() {
         &["monitor"],
         &[
             COOKIE,
-            ("DATABASE_URL", REFUSING_DATABASE),
+            ("DATABASE_URL", UNREACHABLE_DATABASE),
             ("WATCH_TERMS", "PAULO SANTOS, 0034712k"),
             ("CHECK_INTERVAL_MINUTES", "0.5"),
         ],
@@ -166,7 +188,7 @@ fn the_variables_of_today_still_start_the_monitor() {
 
     assert_refused_before_the_handshake(&exited);
     let error = fatal_error(&exited.stderr);
-    assert!(error.starts_with(LOCK_STEP), "{}", exited.stderr);
+    assert!(error.starts_with(LOCK_STEP), "{}", redacted(&exited.stderr));
 }
 
 #[test]
@@ -185,7 +207,7 @@ fn a_document_wins_over_the_environment() {
     if !require_sh() {
         return;
     }
-    let document = json!({"database_url": REFUSING_DATABASE, "watch_terms": []});
+    let document = json!({"database_url": UNREACHABLE_DATABASE, "watch_terms": []});
 
     let exited = run_with_document(
         &document,
@@ -260,11 +282,12 @@ fn a_term_too_long_to_match_exits_before_the_handshake() {
 
     assert_refused_before_the_handshake(&exited);
     let error = single_error(&exited);
-    assert_eq!(error["@message"], "fatal", "{}", exited.stderr);
+    assert_eq!(error["@message"], "fatal", "{}", redacted(&exited.stderr));
     assert_eq!(
-        error["error"], "WATCH_TERMS term 2 (32 words) is too long to match: shorten it",
+        error["error"],
+        "WATCH_TERMS term 2 (32 words) is too long to match: shorten it",
         "{}",
-        exited.stderr
+        redacted(&exited.stderr)
     );
 }
 
@@ -285,14 +308,13 @@ fn a_missing_pdftotext_stops_the_start_up() {
 
     assert_refused_before_the_handshake(&exited);
     let error = single_error(&exited);
-    assert_eq!(error["@message"], "fatal", "{}", exited.stderr);
+    assert_eq!(error["@message"], "fatal", "{}", redacted(&exited.stderr));
     let text = error["error"].as_str().expect("an error field");
     assert!(
         text.starts_with("checking pdftotext: "),
         "{}",
-        exited.stderr
+        redacted(&exited.stderr)
     );
-    assert!(!exited.stderr.contains("hunter2"), "{}", exited.stderr);
 }
 
 #[test]
@@ -321,14 +343,17 @@ fn a_url_without_a_password_stops_the_start_before_pgpass_is_read() {
         EXIT_LIMIT,
     );
 
+    assert!(
+        !exited.stderr.contains(marker),
+        "the output carries the .pgpass password"
+    );
     assert_refused_before_the_handshake(&exited);
-    assert!(!exited.stderr.contains(marker), "{}", exited.stderr);
     let error = single_error(&exited);
     assert_eq!(
         error["error"],
         "acquiring the database writer lock: DATABASE_URL has no password: add the role's password to the URL",
         "{}",
-        exited.stderr
+        redacted(&exited.stderr)
     );
 }
 
@@ -357,15 +382,18 @@ async fn second_process_refuses_to_start() {
         EXIT_LIMIT,
     );
 
+    assert!(
+        !exited.stderr.contains(&db.url),
+        "the output carries the database address"
+    );
     assert_refused_before_the_handshake(&exited);
     let error = single_error(&exited);
     let text = error["error"].as_str().expect("an error field");
     assert!(
         text.ends_with("another diario-alerr process holds the database lock"),
         "{}",
-        exited.stderr
+        redacted(&exited.stderr)
     );
-    assert!(!exited.stderr.contains(&db.url), "{}", exited.stderr);
     assert_eq!(applied_migrations(&admin).await, before);
 }
 
