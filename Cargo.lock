@@ -1774,8 +1774,8 @@ dependencies = [
 
 [[package]]
 name = "monitor-hub-sdk"
-version = "0.4.0"
-source = "git+https://github.com/ItzTas/monitor-hub?tag=sdk-rust%2Fv0.4.0#bc92ef1960bb09992bca93f7140069ef71c9ec68"
+version = "0.5.0"
+source = "git+https://github.com/ItzTas/monitor-hub?tag=sdk-rust%2Fv0.5.0#b4a5a8b84db2d43e033bf896e09d1b3b366200de"
 dependencies = [
  "chrono",
  "prost",
@@ -1794,11 +1794,13 @@ dependencies = [
 
 [[package]]
 name = "monitor-hub-sdk-testkit"
-version = "0.4.0"
-source = "git+https://github.com/ItzTas/monitor-hub?tag=sdk-rust%2Fv0.4.0#bc92ef1960bb09992bca93f7140069ef71c9ec68"
+version = "0.5.0"
+source = "git+https://github.com/ItzTas/monitor-hub?tag=sdk-rust%2Fv0.5.0#b4a5a8b84db2d43e033bf896e09d1b3b366200de"
 dependencies = [
  "monitor-hub-sdk",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
