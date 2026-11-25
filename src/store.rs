@@ -269,6 +269,12 @@ impl Store {
     }
 }
 
+// The start's address checks, without connecting. With the password in the address, sqlx never
+// reads .pgpass.
+pub fn check_database_url(database_url: &str) -> Result<(), StoreError> {
+    database_options(database_url).map(drop)
+}
+
 fn statement<const N: usize>(sql: &str, values: [Value; N]) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }

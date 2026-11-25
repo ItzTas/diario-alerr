@@ -201,6 +201,39 @@ fn a_secret_of_another_type_never_reaches_the_answer() {
 }
 
 #[test]
+fn a_database_address_the_start_refuses_is_refused() {
+    let no_password = "{\"problems\":[{\"path\":\"database_url\",\"message\":\"DATABASE_URL has no password: add the role's password to the URL\"}]}\n";
+    let without_password = valid_with(
+        "DATABASE_URL",
+        "postgres://diario@10.255.255.1:5432/diario".into(),
+    );
+
+    let exited = validate(&["validate-settings"], &without_password);
+
+    answered(&exited, 1, no_password);
+    assert!(exited.elapsed < QUICK, "took {:?}", exited.elapsed);
+
+    let session_check = format!("{UNROUTABLE_DATABASE}?target_session_attrs=read-write");
+    answered(
+        &validate(
+            &["validate-settings"],
+            &valid_with("DATABASE_URL", session_check.into()),
+        ),
+        1,
+        "{\"problems\":[{\"path\":\"database_url\",\"message\":\"DATABASE_URL's target_session_attrs needs a session check the monitor does not run\"}]}\n",
+    );
+
+    if !require_sh() {
+        return;
+    }
+    let document = json!({
+        "database_url": "postgres://diario@10.255.255.1:5432/diario",
+        "watch_terms": ["PAULO SANTOS"],
+    });
+    answered(&validate_document(&document, &[]), 1, no_password);
+}
+
+#[test]
 fn a_database_url_that_is_not_utf8_is_refused_without_its_value() {
     let url = OsString::from_vec(b"postgres://diario:s3cr3t-marker\xff@h/d".to_vec());
 

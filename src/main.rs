@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use diario_alerr::config::Config;
-use monitor_hub_sdk::settings::{VALIDATE_SETTINGS_ARG, answer};
+use diario_alerr::store::check_database_url;
+use monitor_hub_sdk::settings::{Problem, VALIDATE_SETTINGS_ARG, answer};
 use monitor_hub_sdk::{NOT_LAUNCHED_BY_HUB, launched_by_hub, logging};
 use tokio::runtime::{Builder, Runtime};
 use tracing::error;
@@ -42,10 +43,14 @@ fn launched_as_monitor(arguments: &[OsString]) -> bool {
 }
 
 fn validate_settings() -> ExitCode {
-    let Err(invalid) = Config::load(Utc::now()) else {
+    let config = match Config::load(Utc::now()) {
+        Ok(config) => config,
+        Err(invalid) => return answer(invalid.problems()),
+    };
+    let Err(err) = check_database_url(&config.database_url) else {
         return answer(&[]);
     };
-    answer(invalid.problems())
+    answer(&[Problem::new("database_url", err.to_string())])
 }
 
 fn runtime() -> Option<Runtime> {
