@@ -70,6 +70,7 @@ fn monitor_conformance(url: &str, api_url: &str, sockets: &TempDir, data: &TempD
     .collect();
     conformance.min_events = 2;
     conformance.ready_timeout = Duration::from_secs(10);
+    conformance.monitor_dir = Some(env!("CARGO_MANIFEST_DIR").into());
     conformance
 }
 

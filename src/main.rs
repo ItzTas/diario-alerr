@@ -3,6 +3,9 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use chrono::Utc;
+use diario_alerr::config::Config;
+use monitor_hub_sdk::settings::{VALIDATE_SETTINGS_ARG, answer};
 use monitor_hub_sdk::{NOT_LAUNCHED_BY_HUB, launched_by_hub, logging};
 use tokio::runtime::{Builder, Runtime};
 use tracing::error;
@@ -10,7 +13,11 @@ use tracing::error;
 const RUNTIME_SHUTDOWN_LIMIT: Duration = Duration::from_millis(500);
 
 fn main() -> ExitCode {
-    if !launched_as_monitor() {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if arguments == [VALIDATE_SETTINGS_ARG] {
+        return validate_settings();
+    }
+    if !launched_as_monitor(&arguments) {
         eprintln!("{NOT_LAUNCHED_BY_HUB}");
         return ExitCode::FAILURE;
     }
@@ -30,9 +37,15 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn launched_as_monitor() -> bool {
-    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+fn launched_as_monitor(arguments: &[OsString]) -> bool {
     arguments == ["monitor"] && launched_by_hub()
+}
+
+fn validate_settings() -> ExitCode {
+    let Err(invalid) = Config::load(Utc::now()) else {
+        return answer(&[]);
+    };
+    answer(invalid.problems())
 }
 
 fn runtime() -> Option<Runtime> {
