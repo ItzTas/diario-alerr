@@ -1,11 +1,18 @@
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use monitor_hub_sdk::config::{self as sdk_config, LoadError};
+use monitor_hub_sdk::settings::{self, Problem, Settings};
+use serde::Deserialize;
+use serde_json::Value;
 
 use crate::text::{TooLong, term_pattern};
 use crate::timestamp::{parse_date, parse_rfc3339, parse_wordpress_time};
 
-const DEFAULT_GAZETTE_API_URL: &str = "https://diarios.al.rr.leg.br/wp-json/wp/v2/media";
+pub(crate) const SETTINGS: &str = include_str!("../settings.json");
+
+// serde's errors quote the refused value.
+const DOCUMENT_MISMATCH: &str = "the configuration document does not match settings.json";
 
 pub struct Config {
     pub database_url: String,
@@ -13,6 +20,16 @@ pub struct Config {
     pub interval: Duration,
     pub start_after: DateTime<Utc>,
     pub gazette_api_url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Document {
+    database_url: Option<String>,
+    watch_terms: Option<Vec<String>>,
+    check_interval_minutes: String,
+    start_after: Option<String>,
+    gazette_api_url: String,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -29,45 +46,136 @@ pub enum ConfigError {
     InvalidStartAfter(String),
 }
 
-impl Config {
-    fn from_lookup(
-        lookup: impl Fn(&str) -> Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<Config, ConfigError> {
-        let read = |key: &str| lookup(key).filter(|value| !value.is_empty());
-        let database_url = read("DATABASE_URL").ok_or(ConfigError::MissingDatabaseUrl)?;
-        let terms = split_terms(&read("WATCH_TERMS").unwrap_or_default());
-        if terms.is_empty() {
-            return Err(ConfigError::MissingTerms);
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{}", joined(.problems))]
+pub struct InvalidConfig {
+    problems: Vec<Problem>,
+}
+
+impl InvalidConfig {
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
+    }
+}
+
+impl From<LoadError> for InvalidConfig {
+    fn from(err: LoadError) -> InvalidConfig {
+        InvalidConfig {
+            problems: err.problems(),
         }
-        check_terms(&terms)?;
-        let interval = parse_interval(&read("CHECK_INTERVAL_MINUTES").unwrap_or_default())?;
-        let start_after = parse_start_after(&read("START_AFTER").unwrap_or_default(), now)?;
-        let gazette_api_url =
-            read("GAZETTE_API_URL").unwrap_or_else(|| DEFAULT_GAZETTE_API_URL.to_owned());
+    }
+}
+
+fn joined(problems: &[Problem]) -> String {
+    let messages: Vec<&str> = problems.iter().map(|problem| &*problem.message).collect();
+    messages.join("; ")
+}
+
+impl Config {
+    pub fn from_env(now: DateTime<Utc>) -> Result<Config, InvalidConfig> {
+        let map = sdk_config::from_lookup(&declared()?, |name| std::env::var_os(name))?;
+        Self::from_map(map, now)
+    }
+
+    pub(crate) fn from_map(
+        map: sdk_config::Document,
+        now: DateTime<Utc>,
+    ) -> Result<Config, InvalidConfig> {
+        let problems = secret_problems(&declared()?, &map);
+        if !problems.is_empty() {
+            return Err(InvalidConfig { problems });
+        }
+        let document = serde_json::from_value(Value::Object(map)).map_err(|_| InvalidConfig {
+            problems: vec![Problem::new("", DOCUMENT_MISMATCH)],
+        })?;
+        Self::from_document(document, now)
+    }
+
+    fn from_document(document: Document, now: DateTime<Utc>) -> Result<Config, InvalidConfig> {
+        let mut problems = Vec::new();
+        let database_url = document
+            .database_url
+            .filter(|url| !url.is_empty())
+            .ok_or(ConfigError::MissingDatabaseUrl);
+        let database_url = take(&mut problems, "database_url", database_url);
+        let terms = watch_terms(&document.watch_terms.unwrap_or_default())
+            .map_err(|found| problems.extend(found))
+            .ok();
+        let interval = parse_interval(&document.check_interval_minutes);
+        let interval = take(&mut problems, "check_interval_minutes", interval);
+        let start_after = parse_start_after(&document.start_after.unwrap_or_default(), now);
+        let start_after = take(&mut problems, "start_after", start_after);
+        let (Some(database_url), Some(terms), Some(interval), Some(start_after)) =
+            (database_url, terms, interval, start_after)
+        else {
+            return Err(InvalidConfig { problems });
+        };
         Ok(Config {
             database_url,
             terms,
             interval,
             start_after,
-            gazette_api_url,
+            gazette_api_url: document.gazette_api_url,
         })
-    }
-
-    pub fn from_env(now: DateTime<Utc>) -> Result<Config, ConfigError> {
-        Self::from_lookup(
-            |key| std::env::var_os(key).map(|value| value.to_string_lossy().into_owned()),
-            now,
-        )
     }
 }
 
+fn declared() -> Result<Settings, InvalidConfig> {
+    settings::parse(SETTINGS.as_bytes()).map_err(|err| LoadError::from(err).into())
+}
+
+// Checked before serde, whose type errors would quote the secret.
+fn secret_problems(settings: &Settings, map: &sdk_config::Document) -> Vec<Problem> {
+    let refused = |value: &Value| !value.is_string() && !value.is_null();
+    settings
+        .fields
+        .iter()
+        .filter(|field| field.secret && map.get(&field.name).is_some_and(refused))
+        .map(|field| Problem::new(&field.name, "must be string"))
+        .collect()
+}
+
+fn take<T>(problems: &mut Vec<Problem>, path: &str, result: Result<T, ConfigError>) -> Option<T> {
+    result
+        .map_err(|err| problems.push(Problem::new(path, err.to_string())))
+        .ok()
+}
+
+// A path names the item in the document; a message counts only the terms kept.
+fn watch_terms(items: &[String]) -> Result<Vec<String>, Vec<Problem>> {
+    let kept: Vec<(usize, &str)> = items
+        .iter()
+        .map(|item| item.trim())
+        .enumerate()
+        .filter(|(_, term)| !term.is_empty())
+        .collect();
+    if kept.is_empty() {
+        let message = ConfigError::MissingTerms.to_string();
+        return Err(vec![Problem::new("watch_terms", message)]);
+    }
+    let problems: Vec<Problem> = kept
+        .iter()
+        .enumerate()
+        .filter_map(|(position, &(index, term))| {
+            let size = term_pattern(term).err()?;
+            let err = ConfigError::TermTooLong {
+                position: position + 1,
+                size,
+            };
+            Some(Problem::new(
+                format!("watch_terms[{index}]"),
+                err.to_string(),
+            ))
+        })
+        .collect();
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(kept.into_iter().map(|(_, term)| term.to_owned()).collect())
+}
+
 pub(crate) fn parse_interval(raw: &str) -> Result<Duration, ConfigError> {
-    const DEFAULT_INTERVAL_MINUTES: &str = "30";
-    let minutes = Some(raw)
-        .filter(|raw| !raw.is_empty())
-        .unwrap_or(DEFAULT_INTERVAL_MINUTES);
-    parse_go_float(minutes)
+    parse_go_float(raw)
         .and_then(minutes_to_duration)
         .ok_or_else(|| ConfigError::InvalidInterval(raw.to_owned()))
 }
@@ -129,24 +237,6 @@ fn underscores_sit_between_digits(number: &str) -> bool {
         .all(|(at, _)| is_digit_at(at.checked_sub(1)) && is_digit_at(Some(at + 1)))
 }
 
-fn split_terms(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|term| !term.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-fn check_terms(terms: &[String]) -> Result<(), ConfigError> {
-    for (index, term) in terms.iter().enumerate() {
-        term_pattern(term).map_err(|size| ConfigError::TermTooLong {
-            position: index + 1,
-            size,
-        })?;
-    }
-    Ok(())
-}
-
 fn parse_start_after(raw: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, ConfigError> {
     if raw.is_empty() {
         return Ok(now - TimeDelta::hours(72));
@@ -205,14 +295,18 @@ fn is_go_printable(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::time::Duration;
 
     use chrono::{DateTime, Utc};
+    use monitor_hub_sdk::config::from_lookup;
+    use monitor_hub_sdk::settings::{Problem, parse};
+    use monitor_hub_sdk_testkit::settings::assert_no_drift;
     use serde::Deserialize;
+    use serde_json::{Map, Value, json};
 
     use super::{
-        Config, ConfigError, DEFAULT_GAZETTE_API_URL, parse_interval, parse_start_after,
-        split_terms,
+        Config, ConfigError, Document, InvalidConfig, SETTINGS, parse_interval, parse_start_after,
     };
     use crate::golden::golden;
 
@@ -268,6 +362,9 @@ mod tests {
         error: Option<String>,
     }
 
+    const DATABASE: (&str, &str) = ("DATABASE_URL", "postgres://x@db/diario");
+    const DECLARED_GAZETTE: &str = "https://diarios.al.rr.leg.br/wp-json/wp/v2/media";
+
     fn utc(raw: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(raw).unwrap().to_utc()
     }
@@ -276,18 +373,57 @@ mod tests {
         utc("2026-11-09T12:00:00Z")
     }
 
-    fn lookup<'a>(env: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    fn lookup<'a>(env: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
         move |key| {
             env.iter()
                 .find(|(name, _)| *name == key)
-                .map(|(_, value)| (*value).to_owned())
+                .map(|(_, value)| OsString::from(value))
         }
     }
 
-    fn error_of(env: &[(&str, &str)]) -> Option<String> {
-        Config::from_lookup(lookup(env), now())
+    fn load_env(env: &[(&str, &str)]) -> Result<Config, InvalidConfig> {
+        let settings = parse(SETTINGS.as_bytes()).expect("settings.json");
+        let map = from_lookup(&settings, lookup(env))?;
+        Config::from_map(map, now())
+    }
+
+    fn first_problem_of(env: &[(&str, &str)]) -> Option<String> {
+        load_env(env)
             .err()
-            .map(|error| error.to_string())
+            .map(|error| error.problems()[0].message.clone())
+    }
+
+    fn error_of(env: &[(&str, &str)]) -> Option<String> {
+        load_env(env).err().map(|error| error.to_string())
+    }
+
+    // A valid document with key set to value.
+    fn document_with(key: &str, value: Value) -> Map<String, Value> {
+        let Value::Object(mut document) = json!({
+            "database_url": "postgres://x@db/diario",
+            "watch_terms": ["PAULO SANTOS"],
+            "check_interval_minutes": "30",
+            "gazette_api_url": "http://10.255.255.1:9/media",
+        }) else {
+            unreachable!()
+        };
+        document.insert(key.to_owned(), value);
+        document
+    }
+
+    fn problems_of(document: Map<String, Value>) -> Vec<Problem> {
+        Config::from_map(document, now())
+            .err()
+            .expect("the document has problems")
+            .problems()
+            .to_vec()
+    }
+
+    fn problems(pairs: &[(&str, &str)]) -> Vec<Problem> {
+        pairs
+            .iter()
+            .map(|&(path, message)| Problem::new(path, message))
+            .collect()
     }
 
     fn expected<T>(output: Option<T>, error: Option<&str>, input: &str) -> Result<T, String> {
@@ -306,8 +442,17 @@ mod tests {
         assert!(!vectors.interval.is_empty());
         assert!(!vectors.required.is_empty());
         assert!(!vectors.precedence.is_empty());
+        let first_message = |error: InvalidConfig| error.problems()[0].message.clone();
         for case in &vectors.split_terms {
-            assert_eq!(split_terms(&case.input), case.output, "{:?}", case.input);
+            let env = [DATABASE, ("WATCH_TERMS", case.input.as_str())];
+            let want = match case.output.is_empty() {
+                true => Err(ConfigError::MissingTerms.to_string()),
+                false => Ok(case.output.clone()),
+            };
+            let got = load_env(&env)
+                .map(|config| config.terms)
+                .map_err(first_message);
+            assert_eq!(got, want, "{:?}", case.input);
         }
         for case in &vectors.start_after {
             let want = expected(
@@ -319,10 +464,15 @@ mod tests {
             assert_eq!(got, want, "{:?}", case.input);
         }
         for case in &vectors.interval {
+            let env = [
+                DATABASE,
+                ("WATCH_TERMS", "PAULO SANTOS"),
+                ("CHECK_INTERVAL_MINUTES", case.input.as_str()),
+            ];
             let want = expected(case.nanoseconds, case.error.as_deref(), &case.input);
-            let got = parse_interval(&case.input)
-                .map(|interval| interval.as_nanos())
-                .map_err(|e| e.to_string());
+            let got = load_env(&env)
+                .map(|config| config.interval.as_nanos())
+                .map_err(first_message);
             assert_eq!(got, want, "{:?}", case.input);
         }
         for case in &vectors.required {
@@ -330,7 +480,7 @@ mod tests {
                 ("DATABASE_URL", case.database_url.as_str()),
                 ("WATCH_TERMS", case.watch_terms.as_str()),
             ];
-            assert_eq!(error_of(&env), case.error, "{env:?}");
+            assert_eq!(first_problem_of(&env), case.error, "{env:?}");
         }
         for case in &vectors.precedence {
             let env = [
@@ -342,42 +492,70 @@ mod tests {
                 ),
                 ("START_AFTER", case.start_after.as_str()),
             ];
-            assert_eq!(error_of(&env), case.error, "{env:?}");
+            assert_eq!(first_problem_of(&env), case.error, "{env:?}");
         }
     }
 
     #[test]
-    fn from_lookup_reads_every_variable() {
-        let env = [
-            ("DATABASE_URL", "postgres://x@db/diario"),
-            ("WATCH_TERMS", " PAULO SANTOS , 0034712k,, "),
-            ("CHECK_INTERVAL_MINUTES", "0.5"),
-            ("START_AFTER", "2026-11-01"),
-            ("GAZETTE_API_URL", "http://gazette.lan/media"),
-        ];
-        let config = Config::from_lookup(lookup(&env), now()).unwrap();
+    fn the_document_fields_reach_the_config() {
+        let document = json!({
+            "database_url": "postgres://x@db/diario",
+            "watch_terms": ["PAULO SANTOS", "0034712k"],
+            "check_interval_minutes": "0.5",
+            "start_after": "2026-11-01",
+            "gazette_api_url": "http://gazette.lan/media",
+        });
+        let Value::Object(document) = document else {
+            unreachable!()
+        };
+        let config = Config::from_map(document, now()).unwrap();
         assert_eq!(config.database_url, "postgres://x@db/diario");
         assert_eq!(config.terms, ["PAULO SANTOS", "0034712k"]);
         assert_eq!(config.interval, Duration::from_secs(30));
         assert_eq!(config.start_after, utc("2026-11-01T00:00:00Z"));
         assert_eq!(config.gazette_api_url, "http://gazette.lan/media");
 
-        let without_url = Config::from_lookup(lookup(&env[..4]), now()).unwrap();
-        assert_eq!(without_url.gazette_api_url, DEFAULT_GAZETTE_API_URL);
-        let empty_url = [env[0], env[1], ("GAZETTE_API_URL", "")];
-        let with_empty_url = Config::from_lookup(lookup(&empty_url), now()).unwrap();
-        assert_eq!(with_empty_url.gazette_api_url, DEFAULT_GAZETTE_API_URL);
+        let terms = ("WATCH_TERMS", "PAULO SANTOS");
+        let declared = load_env(&[DATABASE, terms]).unwrap();
+        assert_eq!(declared.gazette_api_url, DECLARED_GAZETTE);
+        assert_eq!(declared.interval, Duration::from_secs(30 * 60));
+        let empty_url = load_env(&[DATABASE, terms, ("GAZETTE_API_URL", "")]).unwrap();
+        assert_eq!(empty_url.gazette_api_url, DECLARED_GAZETTE);
     }
 
     #[test]
     fn starts_three_days_back_without_start_after() {
-        let env = [
-            ("DATABASE_URL", "postgres://x@db/diario"),
-            ("WATCH_TERMS", "x"),
-        ];
-        let config = Config::from_lookup(lookup(&env), now()).unwrap();
+        let config = load_env(&[DATABASE, ("WATCH_TERMS", "x")]).unwrap();
         assert_eq!(config.start_after, utc("2026-11-06T12:00:00Z"));
         assert_eq!(config.interval, Duration::from_secs(30 * 60));
+    }
+
+    #[test]
+    fn declared_defaults_are_todays_values() {
+        let settings = parse(SETTINGS.as_bytes()).expect("settings.json");
+        let default_of = |name: &str| {
+            let field = settings.fields.iter().find(|field| field.name == name);
+            field.expect(name).default.clone()
+        };
+        assert_eq!(default_of("check_interval_minutes"), Some(json!("30")));
+        assert_eq!(default_of("gazette_api_url"), Some(json!(DECLARED_GAZETTE)));
+        assert_eq!(default_of("start_after"), None);
+        assert_eq!(
+            parse_interval(""),
+            Err(ConfigError::InvalidInterval(String::new()))
+        );
+    }
+
+    #[test]
+    fn settings_json_and_the_document_agree() {
+        assert_no_drift::<Document>(SETTINGS);
+        assert_eq!(
+            problems_of(document_with("extra", json!("x"))),
+            problems(&[(
+                "",
+                "the configuration document does not match settings.json"
+            )])
+        );
     }
 
     #[test]
@@ -409,11 +587,82 @@ mod tests {
     }
 
     #[test]
+    fn every_problem_is_reported_with_its_path() {
+        let env = [
+            ("DATABASE_URL", ""),
+            ("WATCH_TERMS", " , "),
+            ("CHECK_INTERVAL_MINUTES", "half"),
+            ("START_AFTER", "01/11/2026"),
+        ];
+        let want = [
+            (
+                "database_url",
+                "DATABASE_URL is empty: set the Postgres address",
+            ),
+            (
+                "watch_terms",
+                "WATCH_TERMS is empty: set at least one name or registration number",
+            ),
+            (
+                "check_interval_minutes",
+                "CHECK_INTERVAL_MINUTES must be a positive number: \"half\"",
+            ),
+            (
+                "start_after",
+                "START_AFTER must be a date (2006-01-02) or an RFC 3339 timestamp: \"01/11/2026\"",
+            ),
+        ];
+        let error = load_env(&env).err().expect("four problems");
+        assert_eq!(error.problems(), problems(&want));
+        let joined = want.map(|(_, message)| message).join("; ");
+        assert_eq!(error.to_string(), joined);
+    }
+
+    #[test]
+    fn page_lists_are_trimmed_and_point_at_their_items() {
+        let items = json!([" PAULO SANTOS ", "", "0034712k"]);
+        let config = Config::from_map(document_with("watch_terms", items), now()).unwrap();
+        assert_eq!(config.terms, ["PAULO SANTOS", "0034712k"]);
+
+        let long_name = vec!["PAULO"; 32].join(" ");
+        assert_eq!(
+            problems_of(document_with("watch_terms", json!(["", long_name]))),
+            problems(&[(
+                "watch_terms[1]",
+                "WATCH_TERMS term 1 (32 words) is too long to match: shorten it"
+            )])
+        );
+        assert_eq!(
+            problems_of(document_with(
+                "watch_terms",
+                json!([long_name, " ", "x", long_name])
+            )),
+            problems(&[
+                (
+                    "watch_terms[0]",
+                    "WATCH_TERMS term 1 (32 words) is too long to match: shorten it"
+                ),
+                (
+                    "watch_terms[3]",
+                    "WATCH_TERMS term 3 (32 words) is too long to match: shorten it"
+                ),
+            ])
+        );
+        assert_eq!(
+            problems_of(document_with("watch_terms", json!(["", " "]))),
+            problems(&[(
+                "watch_terms",
+                "WATCH_TERMS is empty: set at least one name or registration number"
+            )])
+        );
+    }
+
+    #[test]
     fn rejects_a_term_too_long_to_match() {
         let database = ("DATABASE_URL", "postgres://db");
         let longest_name = vec!["PAULO"; 31].join(" ");
         let accepted = format!("PAULO SANTOS, {longest_name}");
-        let config = Config::from_lookup(lookup(&[database, ("WATCH_TERMS", &accepted)]), now());
+        let config = load_env(&[database, ("WATCH_TERMS", &accepted)]);
         assert_eq!(
             config.map(|config| config.terms).ok(),
             Some(vec!["PAULO SANTOS".to_owned(), longest_name])
@@ -541,23 +790,43 @@ mod tests {
         impl<T: ?Sized + std::fmt::Debug> AmbiguousIfFormattable<u8> for T {}
         impl<T: ?Sized + std::fmt::Display> AmbiguousIfFormattable<u16> for T {}
         <Config as AmbiguousIfFormattable<_>>::check();
+        <Document as AmbiguousIfFormattable<_>>::check();
 
-        let secret = "s3cr3t-password";
+        let secret = "s3cr3t-marker";
         let url = format!("postgres://diario:{secret}@db/diario");
-        let failures = [
+        let env = [
+            ("DATABASE_URL", url.as_str()),
             ("WATCH_TERMS", " , "),
             ("CHECK_INTERVAL_MINUTES", "half"),
             ("START_AFTER", "01/11/2026"),
         ];
-        for failure in failures {
-            let env = [
-                failure,
-                ("DATABASE_URL", url.as_str()),
-                ("WATCH_TERMS", "x"),
-            ];
-            let error = Config::from_lookup(lookup(&env), now()).err().unwrap();
-            assert!(!error.to_string().contains(secret), "{failure:?}");
-            assert!(!format!("{error:?}").contains(secret), "{failure:?}");
+        let error = load_env(&env).err().expect("three problems");
+        assert_eq!(error.problems().len(), 3);
+        assert!(!error.to_string().contains(secret));
+        assert!(!format!("{error:?}").contains(secret));
+    }
+
+    #[test]
+    fn a_secret_of_another_type_is_refused_without_its_value() {
+        let marker = "8675309";
+        for value in [json!(8_675_309), json!(true), json!(1.5)] {
+            let error = Config::from_map(document_with("database_url", value.clone()), now())
+                .err()
+                .expect("a problem");
+            assert_eq!(
+                error.problems(),
+                problems(&[("database_url", "must be string")]),
+                "{value}"
+            );
+            assert!(!error.to_string().contains(marker), "{value}");
+            assert!(!format!("{error:?}").contains(marker), "{value}");
         }
+        assert_eq!(
+            problems_of(document_with("database_url", Value::Null)),
+            problems(&[(
+                "database_url",
+                "DATABASE_URL is empty: set the Postgres address"
+            )])
+        );
     }
 }

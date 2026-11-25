@@ -35,6 +35,7 @@ RUN mkdir src && touch src/lib.rs && cargo fetch --locked
 
 COPY src src
 COPY sql sql
+COPY settings.json ./
 
 ARG TARGETARCH
 RUN case "$TARGETARCH" in \
