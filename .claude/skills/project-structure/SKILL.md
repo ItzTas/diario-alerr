@@ -22,7 +22,7 @@ Everything is in English: identifiers, files, SQL, logs and user-facing text.
 ├── Cargo.lock                 # committed; CI and the image build use --locked
 ├── rust-toolchain.toml        # the SDK's channel at sdk-rust/v0.5.0, with rustfmt and clippy
 ├── monitor.json               # the manifest the hub reads: name diario, command diario-alerr monitor
-├── settings.json              # the declaration of the configuration the hub hands over; one field per setting
+├── settings.json              # declares the configuration the hub will hand over, one field per setting; for now the monitor builds the same document from the environment
 ├── src/
 │   ├── main.rs                # "monitor" argument + hub cookie, or "validate-settings"; logging, runtime, exit code
 │   ├── lib.rs                 # module declarations only
