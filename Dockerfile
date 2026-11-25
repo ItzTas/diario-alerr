@@ -50,6 +50,7 @@ RUN case "$TARGETARCH" in \
 FROM scratch
 
 COPY monitor.json /monitor/monitor.json
+COPY settings.json /monitor/settings.json
 COPY --from=build /out/diario-alerr /monitor/diario-alerr
 
 USER 65532:65532
