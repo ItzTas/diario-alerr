@@ -1,5 +1,7 @@
 mod support;
 
+use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
@@ -7,13 +9,15 @@ use std::time::{Duration, Instant};
 use diario_alerr::domain::Alert;
 use diario_alerr::store::{Store, WRITER_LOCK_ID, acquire_writer_lock};
 use monitor_hub_sdk::NOT_LAUNCHED_BY_HUB;
-use serde_json::Value;
+use monitor_hub_sdk_testkit::settings::command_with_document;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio_postgres::{Client, NoTls};
 
 use support::gazette_site::GazetteSite;
 use support::process::{
-    COOKIE, Exited, error_lines, require_sh, run_monitor, spawn_monitor, terminate,
+    COOKIE, Exited, RawExited, error_lines, require_sh, run_limited, run_monitor, spawn_monitor,
+    terminate,
 };
 use support::{eventually, migrated_database, require_pdftotext, utc};
 
@@ -21,6 +25,10 @@ const EXIT_LIMIT: Duration = Duration::from_secs(30);
 const STOP_LIMIT: Duration = Duration::from_secs(2);
 const UNREACHABLE_GAZETTE: &str = "http://127.0.0.1:9/media";
 const UNREACHABLE_DATABASE: &str = "postgres://diario:hunter2@127.0.0.1:1/diario";
+const SECRET: &str = "s3cr3t-marker";
+// Passes the address checks; the connection is refused, and sqlx retries it for 10 s.
+const REFUSING_DATABASE: &str = "postgres://diario:s3cr3t-marker@127.0.0.1:1/diario";
+const LOCK_STEP: &str = "acquiring the database writer lock: ";
 
 async fn connect(url: &str) -> Client {
     let (client, connection) = tokio_postgres::connect(url, NoTls).await.expect("connect");
@@ -47,6 +55,51 @@ fn single_error(exited: &Exited) -> Value {
         panic!("expected one error line:\n{}", exited.stderr);
     };
     error.clone()
+}
+
+fn fatal_error(stderr: &str) -> String {
+    assert!(!stderr.contains(SECRET), "{stderr}");
+    let errors = error_lines(stderr);
+    let Some(fatal) = errors.iter().find(|line| line["@message"] == "fatal") else {
+        panic!("expected a fatal line:\n{stderr}");
+    };
+    fatal["error"].as_str().expect("an error field").to_owned()
+}
+
+fn starting_document() -> Value {
+    json!({
+        "database_url": REFUSING_DATABASE,
+        "watch_terms": ["PAULO SANTOS", "0034712k"],
+        "check_interval_minutes": "0.5",
+        "start_after": "",
+        "gazette_api_url": "http://10.255.255.1:9/media",
+    })
+}
+
+fn inherited_path() -> OsString {
+    env::var_os("PATH").unwrap_or_default()
+}
+
+fn run_with_document(document: &Value, path: OsString, env: &[(&str, &str)]) -> RawExited {
+    let handed = command_with_document(
+        env!("CARGO_BIN_EXE_diario-alerr"),
+        &["monitor"],
+        document.to_string().as_bytes(),
+    )
+    .expect("write the document");
+    let mut command = handed.command;
+    command
+        .env(COOKIE.0, COOKIE.1)
+        .env("PATH", path)
+        .envs(env.iter().copied());
+    run_limited(command, EXIT_LIMIT)
+}
+
+fn refused_with_document(exited: &RawExited) -> String {
+    let stderr = String::from_utf8_lossy(&exited.stderr);
+    assert_eq!(exited.status.code(), Some(1), "{stderr}");
+    assert!(exited.stdout.is_empty(), "{stderr}");
+    fatal_error(&stderr)
 }
 
 async fn applied_migrations(client: &Client) -> Vec<(String, i64)> {
@@ -93,6 +146,103 @@ fn config_error_exits_before_the_handshake() {
         "{}",
         exited.stderr
     );
+}
+
+#[test]
+fn the_variables_of_today_still_start_the_monitor() {
+    if !require_pdftotext() {
+        return;
+    }
+    let exited = run_monitor(
+        &["monitor"],
+        &[
+            COOKIE,
+            ("DATABASE_URL", REFUSING_DATABASE),
+            ("WATCH_TERMS", "PAULO SANTOS, 0034712k"),
+            ("CHECK_INTERVAL_MINUTES", "0.5"),
+        ],
+        EXIT_LIMIT,
+    );
+
+    assert_refused_before_the_handshake(&exited);
+    let error = fatal_error(&exited.stderr);
+    assert!(error.starts_with(LOCK_STEP), "{}", exited.stderr);
+}
+
+#[test]
+fn a_document_on_descriptor_3_starts_the_monitor() {
+    if !require_sh() || !require_pdftotext() {
+        return;
+    }
+    let exited = run_with_document(&starting_document(), inherited_path(), &[]);
+
+    let error = refused_with_document(&exited);
+    assert!(error.starts_with(LOCK_STEP), "{error}");
+}
+
+#[test]
+fn a_document_wins_over_the_environment() {
+    if !require_sh() {
+        return;
+    }
+    let document = json!({"database_url": REFUSING_DATABASE, "watch_terms": []});
+
+    let exited = run_with_document(
+        &document,
+        inherited_path(),
+        &[("WATCH_TERMS", "PAULO SANTOS")],
+    );
+
+    assert_eq!(
+        refused_with_document(&exited),
+        "WATCH_TERMS is empty: set at least one name or registration number"
+    );
+}
+
+#[test]
+fn config_problems_from_a_document_are_one_fatal_line() {
+    if !require_sh() {
+        return;
+    }
+    let document = json!({
+        "database_url": "",
+        "watch_terms": ["PAULO SANTOS"],
+        "check_interval_minutes": "half",
+    });
+
+    let exited = run_with_document(&document, inherited_path(), &[]);
+
+    assert_eq!(
+        refused_with_document(&exited),
+        "DATABASE_URL is empty: set the Postgres address; \
+         CHECK_INTERVAL_MINUTES must be a positive number: \"half\""
+    );
+}
+
+#[test]
+fn pdftotext_does_not_inherit_the_document() {
+    if !require_sh() {
+        return;
+    }
+    let bin = tempfile::tempdir().expect("a PATH directory");
+    let state = bin.path().join("descriptor");
+    let pdftotext = bin.path().join("pdftotext");
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ -e /proc/self/fd/3 ]; then echo open > '{state}'; else echo closed > '{state}'; fi\n\
+         echo 'pdftotext version 24.02.0' >&2\n",
+        state = state.display()
+    );
+    fs::write(&pdftotext, script).expect("write the fake pdftotext");
+    fs::set_permissions(&pdftotext, fs::Permissions::from_mode(0o755))
+        .expect("make the fake pdftotext executable");
+
+    let exited = run_with_document(&starting_document(), bin.path().into(), &[]);
+
+    let error = refused_with_document(&exited);
+    assert!(error.starts_with(LOCK_STEP), "{error}");
+    let seen = fs::read_to_string(&state).expect("the fake pdftotext ran");
+    assert_eq!(seen, "closed\n");
 }
 
 #[test]

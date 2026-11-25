@@ -27,7 +27,7 @@ struct Started {
 }
 
 pub async fn run() -> anyhow::Result<()> {
-    let config = Config::from_env(Utc::now())?;
+    let config = Config::load(Utc::now())?;
     let started = start_up(&config, START_UP_LIMIT).await?;
     serve_until_stopped(started).await
 }

@@ -72,9 +72,9 @@ fn joined(problems: &[Problem]) -> String {
 }
 
 impl Config {
-    pub fn from_env(now: DateTime<Utc>) -> Result<Config, InvalidConfig> {
-        let map = sdk_config::from_lookup(&declared()?, |name| std::env::var_os(name))?;
-        Self::from_map(map, now)
+    // The SDK reads the hub's descriptor once per process, so the start calls this once.
+    pub fn load(now: DateTime<Utc>) -> Result<Config, InvalidConfig> {
+        Self::from_map(sdk_config::load(SETTINGS)?, now)
     }
 
     pub(crate) fn from_map(

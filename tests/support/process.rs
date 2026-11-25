@@ -1,6 +1,7 @@
 use std::env;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -27,6 +28,13 @@ pub struct Exited {
     pub stderr: String,
 }
 
+pub struct RawExited {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub elapsed: Duration,
+}
+
 struct Output {
     first_line: Receiver<String>,
     stdout: Receiver<String>,
@@ -51,6 +59,54 @@ pub fn spawn_monitor(env: &[(&str, &str)]) -> RunningMonitor {
 
 pub fn run_monitor(args: &[&str], env: &[(&str, &str)], limit: Duration) -> Exited {
     start(args, env).exit_within(limit)
+}
+
+pub fn run_limited(mut command: Command, limit: Duration) -> RawExited {
+    let started = Instant::now();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the program");
+    let stdout = read_bytes(child.stdout.take().expect("piped stdout"));
+    let stderr = read_bytes(child.stderr.take().expect("piped stderr"));
+    let deadline = started + limit;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return RawExited {
+                status,
+                elapsed: started.elapsed(),
+                stdout: collected_bytes(&stdout),
+                stderr: collected_bytes(&stderr),
+            };
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let stderr = collected_bytes(&stderr);
+            panic!(
+                "the program did not exit within {limit:?}\nstderr:\n{}",
+                String::from_utf8_lossy(&stderr)
+            );
+        }
+        thread::sleep(POLL);
+    }
+}
+
+pub fn run_exact(
+    args: &[&str],
+    env: &[(OsString, OsString)],
+    workdir: &Path,
+    limit: Duration,
+) -> RawExited {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_diario-alerr"));
+    command
+        .args(args)
+        .env_clear()
+        .envs(env.iter().cloned())
+        .current_dir(workdir);
+    run_limited(command, limit)
 }
 
 pub fn terminate(child: &mut Child) {
@@ -175,6 +231,22 @@ fn read_all(pipe: impl Read + Send + 'static) -> Receiver<String> {
         let _ = sender.send(all);
     });
     text
+}
+
+fn read_bytes(pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (sender, bytes) = mpsc::channel();
+    thread::spawn(move || {
+        let mut all = Vec::new();
+        let _ = BufReader::new(pipe).read_to_end(&mut all);
+        let _ = sender.send(all);
+    });
+    bytes
+}
+
+fn collected_bytes(bytes: &Receiver<Vec<u8>>) -> Vec<u8> {
+    bytes
+        .recv_timeout(PIPE_LIMIT)
+        .unwrap_or_else(|_| b"<the pipe stayed open>".to_vec())
 }
 
 fn collected(text: &Receiver<String>) -> String {
