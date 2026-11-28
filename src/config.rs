@@ -260,6 +260,7 @@ mod tests {
     struct ConfigVectors {
         split_terms: Vec<SplitTermsCase>,
         start_after: Vec<StartAfterCase>,
+        interval: Vec<IntervalCase>,
         required: Vec<RequiredCase>,
         precedence: Vec<PrecedenceCase>,
     }
@@ -277,6 +278,14 @@ mod tests {
         input: String,
         now: String,
         output: Option<String>,
+        error: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct IntervalCase {
+        input: String,
+        nanoseconds: Option<u128>,
         error: Option<String>,
     }
 
@@ -375,6 +384,7 @@ mod tests {
         let vectors: ConfigVectors = golden!("config.json");
         assert!(!vectors.split_terms.is_empty());
         assert!(!vectors.start_after.is_empty());
+        assert!(!vectors.interval.is_empty());
         assert!(!vectors.required.is_empty());
         assert!(!vectors.precedence.is_empty());
         let first_message = |error: InvalidConfig| error.problems()[0].message.clone();
@@ -398,6 +408,24 @@ mod tests {
             let got = parse_start_after(&case.input, utc(&case.now)).map_err(|e| e.to_string());
             assert_eq!(got, want, "{:?}", case.input);
         }
+        // The SDK reads the interval as a number: Go's `_` separators and Go's refusal texts, with
+        // the value in `%q`, do not apply.
+        let intervals = vectors
+            .interval
+            .iter()
+            .filter(|case| case.error.is_none() && case.input != "1_0");
+        for case in intervals {
+            let env = [
+                DATABASE,
+                ("WATCH_TERMS", "PAULO SANTOS"),
+                ("CHECK_INTERVAL_MINUTES", case.input.as_str()),
+            ];
+            let got = load_env(&env)
+                .map(|config| config.interval.as_nanos())
+                .map_err(first_message);
+            let want = expected(case.nanoseconds, None, &case.input);
+            assert_eq!(got, want, "{:?}", case.input);
+        }
         for case in &vectors.required {
             let env = [
                 ("DATABASE_URL", case.database_url.as_str()),
@@ -405,7 +433,12 @@ mod tests {
             ];
             assert_eq!(first_problem_of(&env), case.error, "{env:?}");
         }
-        for case in &vectors.precedence {
+        // The SDK refuses a "half" interval alone, before the monitor's checks.
+        let precedence = vectors
+            .precedence
+            .iter()
+            .filter(|case| case.check_interval_minutes != "half");
+        for case in precedence {
             let env = [
                 ("DATABASE_URL", case.database_url.as_str()),
                 ("WATCH_TERMS", case.watch_terms.as_str()),
@@ -626,10 +659,6 @@ mod tests {
                 .map_err(|error| error.to_string())
         };
         let accepted = [
-            ("30", Duration::from_secs(30 * 60)),
-            ("0.5", Duration::from_secs(30)),
-            ("+5", Duration::from_secs(5 * 60)),
-            ("1.5e-3", Duration::from_millis(90)),
             ("1e-10", Duration::from_nanos(6)),
             ("153722867", Duration::from_secs(153_722_867 * 60)),
         ];

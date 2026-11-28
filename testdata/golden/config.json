@@ -121,6 +121,73 @@
       "error": "START_AFTER must be a date (2006-01-02) or an RFC 3339 timestamp: \"2026-02-30\""
     }
   ],
+  "interval": [
+    {
+      "input": "",
+      "nanoseconds": 1800000000000,
+      "error": null
+    },
+    {
+      "input": "30",
+      "nanoseconds": 1800000000000,
+      "error": null
+    },
+    {
+      "input": "0.5",
+      "nanoseconds": 30000000000,
+      "error": null
+    },
+    {
+      "input": "+5",
+      "nanoseconds": 300000000000,
+      "error": null
+    },
+    {
+      "input": "3e1",
+      "nanoseconds": 1800000000000,
+      "error": null
+    },
+    {
+      "input": ".5",
+      "nanoseconds": 30000000000,
+      "error": null
+    },
+    {
+      "input": "5.",
+      "nanoseconds": 300000000000,
+      "error": null
+    },
+    {
+      "input": "1.5e-3",
+      "nanoseconds": 90000000,
+      "error": null
+    },
+    {
+      "input": "0",
+      "nanoseconds": null,
+      "error": "CHECK_INTERVAL_MINUTES must be a positive number: \"0\""
+    },
+    {
+      "input": "-1",
+      "nanoseconds": null,
+      "error": "CHECK_INTERVAL_MINUTES must be a positive number: \"-1\""
+    },
+    {
+      "input": "half",
+      "nanoseconds": null,
+      "error": "CHECK_INTERVAL_MINUTES must be a positive number: \"half\""
+    },
+    {
+      "input": " 30",
+      "nanoseconds": null,
+      "error": "CHECK_INTERVAL_MINUTES must be a positive number: \" 30\""
+    },
+    {
+      "input": "1_0",
+      "nanoseconds": 600000000000,
+      "error": null
+    }
+  ],
   "required": [
     {
       "database_url": "",
@@ -149,6 +216,27 @@
     }
   ],
   "precedence": [
+    {
+      "database_url": "postgres://x@db/diario",
+      "watch_terms": "PAULO SANTOS",
+      "check_interval_minutes": "half",
+      "start_after": "01/11/2026",
+      "error": "CHECK_INTERVAL_MINUTES must be a positive number: \"half\""
+    },
+    {
+      "database_url": "",
+      "watch_terms": "PAULO SANTOS",
+      "check_interval_minutes": "half",
+      "start_after": "",
+      "error": "DATABASE_URL is empty: set the Postgres address"
+    },
+    {
+      "database_url": "postgres://x@db/diario",
+      "watch_terms": "",
+      "check_interval_minutes": "half",
+      "start_after": "01/11/2026",
+      "error": "WATCH_TERMS is empty: set at least one name or registration number"
+    },
     {
       "database_url": "postgres://x@db/diario",
       "watch_terms": "PAULO SANTOS",
