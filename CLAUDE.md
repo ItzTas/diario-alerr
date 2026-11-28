@@ -157,8 +157,11 @@ string` instead. Every problem carries the path of its field.
   zeros and one `.`, `-`, `/` or space between characters are ignored, so `0034712k` also matches
   `34.712-K` and `34712/K`, but not `134712-K`.
 - `check_interval_minutes`, from `CHECK_INTERVAL_MINUTES` (default 30, kept in `settings.json`): a
-  positive decimal number of minutes. The field is a string, so the monitor still reads it with the
-  Go release's number syntax.
+  positive number of minutes. Decimals work (`0.5` is 30 s). The field is a `number`, so the SDK
+  reads the variable as a number and refuses anything else, such as `half` or `1_0`, with
+  `CHECK_INTERVAL_MINUTES is not a number ("half")`. The monitor refuses a number that comes to
+  less than 1 ns, zero and negatives included, or to 2^63 ns or more (about 153,722,867 minutes),
+  with `CHECK_INTERVAL_MINUTES must be a positive number: 0.0`, showing the number it got.
 - `start_after`, from `START_AFTER`: when the first edition to consider was published. A date
   (`2006-01-02`), an RFC 3339 timestamp, or a timestamp without a zone (`2006-01-02T15:04:05`, read
   as UTC). Only used the first time, when the database has no state yet. Default: 72 hours before
@@ -227,7 +230,9 @@ The Go matcher (`internal/gazette/match.go`, last changed in `764b330`) is the s
   names the start-up step that failed (for example `checking pdftotext: ...` or `acquiring the
   database writer lock: ...`), or starts with `the database lock was lost`. Several configuration
   problems come together in that field, separated by `; `, in the order `DATABASE_URL`,
-  `WATCH_TERMS`, `CHECK_INTERVAL_MINUTES`, `START_AFTER`. A run outside the hub and a failure to
+  `WATCH_TERMS`, `CHECK_INTERVAL_MINUTES`, `START_AFTER`. When the SDK cannot read a variable as
+  its field's type, such as a `CHECK_INTERVAL_MINUTES` that is not a number, that problem comes
+  alone and the monitor's own checks do not run. A run outside the hub and a failure to
   start logging or the async runtime also exit 1, without a `fatal` line. The hub restarts the
   monitor with a backoff.
 - A query on the lock's connection every 0.5 s, with 10 s to answer, notices a lost lock (see
