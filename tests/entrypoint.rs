@@ -88,7 +88,7 @@ fn starting_document() -> Value {
     json!({
         "database_url": UNREACHABLE_DATABASE,
         "watch_terms": ["PAULO SANTOS", "0034712k"],
-        "check_interval_minutes": "0.5",
+        "check_interval_minutes": 0.5,
         "start_after": "",
         "gazette_api_url": "http://10.255.255.1:9/media",
     })
@@ -229,7 +229,7 @@ fn config_problems_from_a_document_are_one_fatal_line() {
     let document = json!({
         "database_url": "",
         "watch_terms": ["PAULO SANTOS"],
-        "check_interval_minutes": "half",
+        "check_interval_minutes": 0,
     });
 
     let exited = run_with_document(&document, inherited_path(), &[]);
@@ -237,7 +237,7 @@ fn config_problems_from_a_document_are_one_fatal_line() {
     assert_eq!(
         refused_with_document(&exited),
         "DATABASE_URL is empty: set the Postgres address; \
-         CHECK_INTERVAL_MINUTES must be a positive number: \"half\""
+         CHECK_INTERVAL_MINUTES must be a positive number: 0.0"
     );
 }
 

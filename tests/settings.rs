@@ -7,7 +7,6 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::time::Duration;
 
-use diario_alerr::config::ConfigError;
 use monitor_hub_sdk::settings::{Answer, VALIDATE_SETTINGS_LIMIT};
 use monitor_hub_sdk::{DATA_DIR_ENV, NOT_LAUNCHED_BY_HUB};
 use monitor_hub_sdk_testkit::settings::{check, command_with_document};
@@ -135,7 +134,7 @@ fn every_problem_is_listed_at_once_without_the_secret() {
         COOKIE,
         ("DATABASE_URL", UNROUTABLE_DATABASE),
         ("WATCH_TERMS", " , "),
-        ("CHECK_INTERVAL_MINUTES", "half"),
+        ("CHECK_INTERVAL_MINUTES", "0"),
         ("START_AFTER", "2026-11-01\nx"),
     ]);
 
@@ -144,7 +143,7 @@ fn every_problem_is_listed_at_once_without_the_secret() {
     answered(
         &exited,
         1,
-        "{\"problems\":[{\"path\":\"watch_terms\",\"message\":\"WATCH_TERMS is empty: set at least one name or registration number\"},{\"path\":\"check_interval_minutes\",\"message\":\"CHECK_INTERVAL_MINUTES must be a positive number: \\\"half\\\"\"},{\"path\":\"start_after\",\"message\":\"START_AFTER must be a date (2006-01-02) or an RFC 3339 timestamp: \\\"2026-11-01\\\\nx\\\"\"}]}\n",
+        "{\"problems\":[{\"path\":\"watch_terms\",\"message\":\"WATCH_TERMS is empty: set at least one name or registration number\"},{\"path\":\"check_interval_minutes\",\"message\":\"CHECK_INTERVAL_MINUTES must be a positive number: 0.0\"},{\"path\":\"start_after\",\"message\":\"START_AFTER must be a date (2006-01-02) or an RFC 3339 timestamp: \\\"2026-11-01\\\\nx\\\"\"}]}\n",
     );
     assert_eq!(
         exited.stdout.iter().filter(|&&byte| byte == b'\n').count(),
@@ -160,7 +159,7 @@ fn a_document_on_descriptor_3_is_validated() {
     let mut document = json!({
         "database_url": UNROUTABLE_DATABASE,
         "watch_terms": ["", "PAULO SANTOS"],
-        "check_interval_minutes": "0",
+        "check_interval_minutes": 0,
     });
 
     let refused = validate_document(&document, &[]);
@@ -168,11 +167,11 @@ fn a_document_on_descriptor_3_is_validated() {
     answered(
         &refused,
         1,
-        "{\"problems\":[{\"path\":\"check_interval_minutes\",\"message\":\"CHECK_INTERVAL_MINUTES must be a positive number: \\\"0\\\"\"}]}\n",
+        "{\"problems\":[{\"path\":\"check_interval_minutes\",\"message\":\"CHECK_INTERVAL_MINUTES must be a positive number: 0.0\"}]}\n",
     );
     assert!(refused.elapsed < QUICK, "took {:?}", refused.elapsed);
 
-    document["check_interval_minutes"] = json!("30");
+    document["check_interval_minutes"] = json!(30);
     let mut env = VALID.to_vec();
     env.retain(|(name, _)| *name != "WATCH_TERMS");
     env.push(("WATCH_TERMS", ""));
@@ -262,8 +261,10 @@ fn a_value_that_is_not_utf8_is_reported_readably() {
         panic!("expected one problem: {stdout}");
     };
     assert_eq!(problem.path, "check_interval_minutes");
-    let message = ConfigError::InvalidInterval("3\u{fffd}0".to_owned()).to_string();
-    assert_eq!(problem.message, message);
+    assert_eq!(
+        problem.message,
+        "CHECK_INTERVAL_MINUTES is not a number (\"3\u{fffd}0\")"
+    );
 }
 
 #[test]

@@ -61,7 +61,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::{edition_alert, welcome_alert};
-    use crate::config::parse_interval;
+    use crate::config::interval;
     use crate::domain::{Alert, Edition};
     use crate::golden::golden;
     use crate::text::{find_terms, normalize};
@@ -163,7 +163,8 @@ mod tests {
         assert!(!vectors.welcome.is_empty());
         assert!(!vectors.edition.is_empty());
         for case in &vectors.welcome {
-            let interval = parse_interval(&case.interval_minutes).expect("interval");
+            let minutes = case.interval_minutes.parse().expect("a number of minutes");
+            let interval = interval(minutes).expect("interval");
             let got = welcome_alert(&case.terms, interval, utc(&case.now));
             assert_eq!(got, alert_of(&case.alert), "{:?}", case.interval_minutes);
         }

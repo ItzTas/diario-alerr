@@ -27,21 +27,21 @@ pub struct Config {
 pub(crate) struct Document {
     database_url: Option<String>,
     watch_terms: Option<Vec<String>>,
-    check_interval_minutes: String,
+    check_interval_minutes: f64,
     start_after: Option<String>,
     gazette_api_url: String,
 }
 
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ConfigError {
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub(crate) enum ConfigError {
     #[error("DATABASE_URL is empty: set the Postgres address")]
     MissingDatabaseUrl,
     #[error("WATCH_TERMS is empty: set at least one name or registration number")]
     MissingTerms,
     #[error("WATCH_TERMS term {position} ({size}) is too long to match: shorten it")]
     TermTooLong { position: usize, size: TooLong },
-    #[error("CHECK_INTERVAL_MINUTES must be a positive number: {}", go_quote(.0))]
-    InvalidInterval(String),
+    #[error("CHECK_INTERVAL_MINUTES must be a positive number: {0:?}")]
+    InvalidInterval(f64),
     #[error("START_AFTER must be a date (2006-01-02) or an RFC 3339 timestamp: {}", go_quote(.0))]
     InvalidStartAfter(String),
 }
@@ -101,7 +101,7 @@ impl Config {
         let terms = watch_terms(&document.watch_terms.unwrap_or_default())
             .map_err(|found| problems.extend(found))
             .ok();
-        let interval = parse_interval(&document.check_interval_minutes);
+        let interval = interval(document.check_interval_minutes);
         let interval = take(&mut problems, "check_interval_minutes", interval);
         let start_after = parse_start_after(&document.start_after.unwrap_or_default(), now);
         let start_after = take(&mut problems, "start_after", start_after);
@@ -174,67 +174,14 @@ fn watch_terms(items: &[String]) -> Result<Vec<String>, Vec<Problem>> {
     Ok(kept.into_iter().map(|(_, term)| term.to_owned()).collect())
 }
 
-pub(crate) fn parse_interval(raw: &str) -> Result<Duration, ConfigError> {
-    parse_go_float(raw)
-        .and_then(minutes_to_duration)
-        .ok_or_else(|| ConfigError::InvalidInterval(raw.to_owned()))
-}
-
-fn minutes_to_duration(minutes: f64) -> Option<Duration> {
+pub(crate) fn interval(minutes: f64) -> Result<Duration, ConfigError> {
     const NANOS_PER_MINUTE: f64 = 60_000_000_000.0;
     const DURATION_LIMIT_NANOS: f64 = 9_223_372_036_854_775_808.0;
     let nanos = (minutes * NANOS_PER_MINUTE).trunc();
-    (1.0..DURATION_LIMIT_NANOS)
-        .contains(&nanos)
-        .then(|| Duration::from_nanos(nanos as u64))
-}
-
-fn parse_go_float(raw: &str) -> Option<f64> {
-    if !is_go_decimal_float(raw) {
-        return None;
+    if !(1.0..DURATION_LIMIT_NANOS).contains(&nanos) {
+        return Err(ConfigError::InvalidInterval(minutes));
     }
-    raw.replace('_', "").parse().ok()
-}
-
-fn is_go_decimal_float(raw: &str) -> bool {
-    let unsigned = raw.strip_prefix(['+', '-']).unwrap_or(raw);
-    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
-        None => (unsigned, None),
-    };
-    is_go_mantissa(mantissa)
-        && exponent.is_none_or(is_go_exponent)
-        && underscores_sit_between_digits(unsigned)
-}
-
-fn is_go_mantissa(mantissa: &str) -> bool {
-    let bytes = mantissa.as_bytes();
-    bytes.iter().any(u8::is_ascii_digit)
-        && bytes.iter().filter(|&&byte| byte == b'.').count() <= 1
-        && bytes
-            .iter()
-            .all(|&byte| byte.is_ascii_digit() || byte == b'.' || byte == b'_')
-}
-
-fn is_go_exponent(exponent: &str) -> bool {
-    let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-    digits.starts_with(|c: char| c.is_ascii_digit())
-        && digits
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'_')
-}
-
-fn underscores_sit_between_digits(number: &str) -> bool {
-    let bytes = number.as_bytes();
-    let is_digit_at = |at: Option<usize>| {
-        at.and_then(|at| bytes.get(at))
-            .is_some_and(u8::is_ascii_digit)
-    };
-    bytes
-        .iter()
-        .enumerate()
-        .filter(|&(_, &byte)| byte == b'_')
-        .all(|(at, _)| is_digit_at(at.checked_sub(1)) && is_digit_at(Some(at + 1)))
+    Ok(Duration::from_nanos(nanos as u64))
 }
 
 fn parse_start_after(raw: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, ConfigError> {
@@ -305,9 +252,7 @@ mod tests {
     use serde::Deserialize;
     use serde_json::{Map, Value, json};
 
-    use super::{
-        Config, ConfigError, Document, InvalidConfig, SETTINGS, parse_interval, parse_start_after,
-    };
+    use super::{Config, ConfigError, Document, InvalidConfig, SETTINGS, parse_start_after};
     use crate::golden::golden;
 
     #[derive(Deserialize)]
@@ -315,7 +260,6 @@ mod tests {
     struct ConfigVectors {
         split_terms: Vec<SplitTermsCase>,
         start_after: Vec<StartAfterCase>,
-        interval: Vec<IntervalCase>,
         required: Vec<RequiredCase>,
         precedence: Vec<PrecedenceCase>,
     }
@@ -333,14 +277,6 @@ mod tests {
         input: String,
         now: String,
         output: Option<String>,
-        error: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct IntervalCase {
-        input: String,
-        nanoseconds: Option<u128>,
         error: Option<String>,
     }
 
@@ -402,7 +338,7 @@ mod tests {
         let Value::Object(mut document) = json!({
             "database_url": "postgres://x@db/diario",
             "watch_terms": ["PAULO SANTOS"],
-            "check_interval_minutes": "30",
+            "check_interval_minutes": 30,
             "gazette_api_url": "http://10.255.255.1:9/media",
         }) else {
             unreachable!()
@@ -439,7 +375,6 @@ mod tests {
         let vectors: ConfigVectors = golden!("config.json");
         assert!(!vectors.split_terms.is_empty());
         assert!(!vectors.start_after.is_empty());
-        assert!(!vectors.interval.is_empty());
         assert!(!vectors.required.is_empty());
         assert!(!vectors.precedence.is_empty());
         let first_message = |error: InvalidConfig| error.problems()[0].message.clone();
@@ -461,18 +396,6 @@ mod tests {
                 &case.input,
             );
             let got = parse_start_after(&case.input, utc(&case.now)).map_err(|e| e.to_string());
-            assert_eq!(got, want, "{:?}", case.input);
-        }
-        for case in &vectors.interval {
-            let env = [
-                DATABASE,
-                ("WATCH_TERMS", "PAULO SANTOS"),
-                ("CHECK_INTERVAL_MINUTES", case.input.as_str()),
-            ];
-            let want = expected(case.nanoseconds, case.error.as_deref(), &case.input);
-            let got = load_env(&env)
-                .map(|config| config.interval.as_nanos())
-                .map_err(first_message);
             assert_eq!(got, want, "{:?}", case.input);
         }
         for case in &vectors.required {
@@ -501,7 +424,7 @@ mod tests {
         let document = json!({
             "database_url": "postgres://x@db/diario",
             "watch_terms": ["PAULO SANTOS", "0034712k"],
-            "check_interval_minutes": "0.5",
+            "check_interval_minutes": 0.5,
             "start_after": "2026-11-01",
             "gazette_api_url": "http://gazette.lan/media",
         });
@@ -537,13 +460,9 @@ mod tests {
             let field = settings.fields.iter().find(|field| field.name == name);
             field.expect(name).default.clone()
         };
-        assert_eq!(default_of("check_interval_minutes"), Some(json!("30")));
+        assert_eq!(default_of("check_interval_minutes"), Some(json!(30)));
         assert_eq!(default_of("gazette_api_url"), Some(json!(DECLARED_GAZETTE)));
         assert_eq!(default_of("start_after"), None);
-        assert_eq!(
-            parse_interval(""),
-            Err(ConfigError::InvalidInterval(String::new()))
-        );
     }
 
     #[test]
@@ -570,11 +489,11 @@ mod tests {
             ),
             (
                 &[database, terms, ("CHECK_INTERVAL_MINUTES", "0")],
-                "CHECK_INTERVAL_MINUTES must be a positive number: \"0\"",
+                "CHECK_INTERVAL_MINUTES must be a positive number: 0.0",
             ),
             (
                 &[database, terms, ("CHECK_INTERVAL_MINUTES", "half")],
-                "CHECK_INTERVAL_MINUTES must be a positive number: \"half\"",
+                "CHECK_INTERVAL_MINUTES is not a number (\"half\")",
             ),
             (
                 &[database, terms, ("START_AFTER", "01/11/2026")],
@@ -591,7 +510,7 @@ mod tests {
         let env = [
             ("DATABASE_URL", ""),
             ("WATCH_TERMS", " , "),
-            ("CHECK_INTERVAL_MINUTES", "half"),
+            ("CHECK_INTERVAL_MINUTES", "-1"),
             ("START_AFTER", "01/11/2026"),
         ];
         let want = [
@@ -605,7 +524,7 @@ mod tests {
             ),
             (
                 "check_interval_minutes",
-                "CHECK_INTERVAL_MINUTES must be a positive number: \"half\"",
+                "CHECK_INTERVAL_MINUTES must be a positive number: -1.0",
             ),
             (
                 "start_after",
@@ -699,59 +618,46 @@ mod tests {
     }
 
     #[test]
-    fn unusable_intervals_are_rejected() {
-        let raws = [
-            "inf", "-inf", "+Inf", "Infinity", "NaN", "1e300", "1e400", "1e1_0", "1e-12", "1e-400",
-            "0x1p4",
-        ];
-        for raw in raws {
-            assert_eq!(
-                parse_interval(raw),
-                Err(ConfigError::InvalidInterval(raw.to_owned())),
-                "{raw:?}"
-            );
-        }
-        let env = [
-            ("DATABASE_URL", "postgres://db"),
-            ("WATCH_TERMS", "x"),
-            ("CHECK_INTERVAL_MINUTES", "1e300"),
-        ];
-        assert_eq!(
-            error_of(&env).as_deref(),
-            Some("CHECK_INTERVAL_MINUTES must be a positive number: \"1e300\"")
-        );
-    }
-
-    #[test]
-    fn interval_accepts_the_go_float_syntax() {
+    fn the_interval_is_a_positive_number_of_minutes() {
+        let terms = ("WATCH_TERMS", "x");
+        let interval_of = |raw: &str| {
+            load_env(&[DATABASE, terms, ("CHECK_INTERVAL_MINUTES", raw)])
+                .map(|config| config.interval)
+                .map_err(|error| error.to_string())
+        };
         let accepted = [
-            ("1.5_0", 90),
-            ("0_5", 300),
-            ("00.5", 30),
-            ("1.", 60),
-            ("1E1", 600),
-            ("1e+1", 600),
-            ("1e01", 600),
-            ("1e-1", 6),
+            ("30", Duration::from_secs(30 * 60)),
+            ("0.5", Duration::from_secs(30)),
+            ("+5", Duration::from_secs(5 * 60)),
+            ("1.5e-3", Duration::from_millis(90)),
+            ("1e-10", Duration::from_nanos(6)),
+            ("153722867", Duration::from_secs(153_722_867 * 60)),
         ];
-        for (raw, seconds) in accepted {
-            assert_eq!(
-                parse_interval(raw),
-                Ok(Duration::from_secs(seconds)),
-                "{raw:?}"
-            );
+        for (raw, want) in accepted {
+            assert_eq!(interval_of(raw), Ok(want), "{raw:?}");
         }
-        let rejected = [
-            "1__0", "_1", "1_", "1_.5", "1._5", "1e_1", "+_1", ".", "e1", "1e", "1e+", "1..5",
-            "0x10", "\u{ff11}", "5 ",
+        let out_of_range = [
+            ("0", "0.0"),
+            ("-1", "-1.0"),
+            ("1e-12", "1e-12"),
+            ("153722868", "153722868.0"),
+            ("1e300", "1e300"),
         ];
-        for raw in rejected {
-            assert_eq!(
-                parse_interval(raw),
-                Err(ConfigError::InvalidInterval(raw.to_owned())),
-                "{raw:?}"
-            );
+        for (raw, shown) in out_of_range {
+            let message = format!("CHECK_INTERVAL_MINUTES must be a positive number: {shown}");
+            assert_eq!(interval_of(raw), Err(message), "{raw:?}");
         }
+        for raw in ["half", "inf", "NaN", "1e400", "1_0", " 30", "0x10"] {
+            let message = format!("CHECK_INTERVAL_MINUTES is not a number ({})", json!(raw));
+            assert_eq!(interval_of(raw), Err(message), "{raw:?}");
+        }
+        assert_eq!(
+            problems_of(document_with("check_interval_minutes", json!("30"))),
+            problems(&[(
+                "",
+                "the configuration document does not match settings.json"
+            )])
+        );
     }
 
     #[test]
@@ -797,7 +703,7 @@ mod tests {
         let env = [
             ("DATABASE_URL", url.as_str()),
             ("WATCH_TERMS", " , "),
-            ("CHECK_INTERVAL_MINUTES", "half"),
+            ("CHECK_INTERVAL_MINUTES", "0"),
             ("START_AFTER", "01/11/2026"),
         ];
         let error = load_env(&env).err().expect("three problems");
