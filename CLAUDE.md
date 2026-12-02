@@ -184,7 +184,9 @@ The hub also passes `TZ` and `MONITOR_HUB_DATA_DIR`, but neither `PATH` nor `TMP
 comes from the image. The monitor ignores `TZ` and keeps all its state in Postgres, never in
 `MONITOR_HUB_DATA_DIR`. Each PDF is downloaded to a temporary file in `TMPDIR`, which is `/tmp`
 when the variable is unset. Under the hub `/tmp` is a tmpfs of the size `resources.tmp` in
-`monitor.json` asks for (320 MiB).
+`monitor.json` asks for (320 MiB). That holds one PDF at the 256 MiB limit, not the two that
+`SCAN_WORKERS` can download at once, and the tmpfs counts against `resources.memory`. Real
+editions are a few megabytes.
 
 ## Differences from the Go matcher
 
