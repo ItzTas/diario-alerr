@@ -17,3 +17,25 @@ impl MigratorTrait for Migrator {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use sea_orm_migration::MigratorTrait;
+    use serde_json::Value;
+
+    use super::Migrator;
+
+    #[test]
+    fn data_version_counts_the_migrations() {
+        let manifest: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/monitor.json"
+        )))
+        .expect("monitor.json is JSON");
+
+        assert_eq!(
+            manifest["data_version"],
+            Value::from(Migrator::migrations().len())
+        );
+    }
+}

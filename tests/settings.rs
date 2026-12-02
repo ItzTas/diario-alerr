@@ -12,7 +12,7 @@ use monitor_hub_sdk::{DATA_DIR_ENV, NOT_LAUNCHED_BY_HUB};
 use monitor_hub_sdk_testkit::settings::{check, command_with_document};
 use serde_json::{Value, json};
 
-use support::process::{COOKIE, RawExited, require_sh, run_exact, run_limited};
+use support::process::{COOKIE, RawExited, run_exact, run_limited};
 
 const BIN: &str = env!("CARGO_BIN_EXE_diario-alerr");
 const MARKER: &str = "s3cr3t-marker";
@@ -152,10 +152,7 @@ fn every_problem_is_listed_at_once_without_the_secret() {
 }
 
 #[test]
-fn a_document_on_descriptor_3_is_validated() {
-    if !require_sh() {
-        return;
-    }
+fn a_document_in_a_file_is_validated() {
     let mut document = json!({
         "database_url": UNROUTABLE_DATABASE,
         "watch_terms": ["", "PAULO SANTOS"],
@@ -181,9 +178,6 @@ fn a_document_on_descriptor_3_is_validated() {
 
 #[test]
 fn a_secret_of_another_type_never_reaches_the_answer() {
-    if !require_sh() {
-        return;
-    }
     let document = json!({"database_url": 8_675_309, "watch_terms": ["PAULO SANTOS"]});
 
     let exited = validate_document(&document, &[]);
@@ -222,9 +216,6 @@ fn a_database_address_the_start_refuses_is_refused() {
         "{\"problems\":[{\"path\":\"database_url\",\"message\":\"DATABASE_URL's target_session_attrs needs a session check the monitor does not run\"}]}\n",
     );
 
-    if !require_sh() {
-        return;
-    }
     let document = json!({
         "database_url": "postgres://diario@10.255.255.1:5432/diario",
         "watch_terms": ["PAULO SANTOS"],

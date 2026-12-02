@@ -20,9 +20,9 @@ Everything is in English: identifiers, files, SQL, logs and user-facing text.
 .
 ├── Cargo.toml                 # package diario-alerr 2.5.0, edition 2024, lib + bin
 ├── Cargo.lock                 # committed; CI and the image build use --locked
-├── rust-toolchain.toml        # the SDK's channel at sdk-rust/v0.5.0, with rustfmt and clippy
-├── monitor.json               # the manifest the hub reads: name diario, command diario-alerr monitor
-├── settings.json              # declares the configuration the hub will hand over, one field per setting; for now the monitor builds the same document from the environment
+├── rust-toolchain.toml        # the SDK's channel at sdk-rust/v0.7.0, with rustfmt and clippy
+├── monitor.json               # the manifest the hub reads: protocol 1, name diario, data_version = the number of migrations, resources
+├── settings.json              # declares the configuration document the hub hands over in a file, one field per setting
 ├── src/
 │   ├── main.rs                # "monitor" argument + hub cookie, or "validate-settings"; logging, runtime, exit code
 │   ├── lib.rs                 # module declarations only
@@ -41,7 +41,7 @@ Everything is in English: identifiers, files, SQL, logs and user-facing text.
 │   │   ├── lock.rs            # WriterLock: the advisory lock, its 0.5 s check, migrate
 │   │   ├── entity.rs          # module declarations only
 │   │   └── entity/            # SeaORM entities: alerts.rs, monitor_state.rs, seen_editions.rs
-│   ├── migration.rs           # Migrator: the migrations, in order
+│   ├── migration.rs           # Migrator: the migrations, in order; the test that data_version counts them
 │   ├── migration/
 │   │   ├── goose.rs           # catch_up: the goose files a database has not recorded
 │   │   ├── m20261118_000001_goose_schema.rs   # adopts the goose schema
@@ -110,8 +110,9 @@ database layer writes.
   because the drop migration is already recorded. Drop it by hand. What the role needs for the
   first 2.2 start is in `CLAUDE.md` (Persistence).
 - A schema change is a new module in `src/migration/` and a new entry at the end of
-  `Migrator::migrations`. **Never edit a migration that already exists, nor the files in
-  `sql/schema/`**: they are the first migration's input.
+  `Migrator::migrations`, and the same commit raises `data_version` in `monitor.json`. **Never edit
+  a migration that already exists, nor the files in `sql/schema/`**: they are the first
+  migration's input.
 - **Migrations carry schema only.** The `monitor_state` row and the welcome alert are written by
   `Monitor::prepare`.
 - Start-up runs the migrations on the writer lock's connection, in one transaction that first

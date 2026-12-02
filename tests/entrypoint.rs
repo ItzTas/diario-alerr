@@ -4,12 +4,14 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use diario_alerr::domain::Alert;
 use diario_alerr::store::{Store, WRITER_LOCK_ID, acquire_writer_lock};
 use monitor_hub_sdk::NOT_LAUNCHED_BY_HUB;
-use monitor_hub_sdk_testkit::settings::command_with_document;
+use monitor_hub_sdk::config::CONFIG_FILE_ENV;
+use monitor_hub_sdk_testkit::settings::{DocumentCommand, command_with_document};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio_postgres::{Client, NoTls};
@@ -98,19 +100,31 @@ fn inherited_path() -> OsString {
     env::var_os("PATH").unwrap_or_default()
 }
 
-fn run_with_document(document: &Value, path: OsString, env: &[(&str, &str)]) -> RawExited {
-    let handed = command_with_document(
+fn monitor_with_document(document: &Value, path: OsString) -> DocumentCommand {
+    let mut handed = command_with_document(
         env!("CARGO_BIN_EXE_diario-alerr"),
         &["monitor"],
         document.to_string().as_bytes(),
     )
     .expect("write the document");
+    handed.command.env(COOKIE.0, COOKIE.1).env("PATH", path);
+    handed
+}
+
+fn run_with_document(document: &Value, path: OsString, env: &[(&str, &str)]) -> RawExited {
+    let handed = monitor_with_document(document, path);
     let mut command = handed.command;
-    command
-        .env(COOKIE.0, COOKIE.1)
-        .env("PATH", path)
-        .envs(env.iter().copied());
+    command.envs(env.iter().copied());
     run_limited(command, EXIT_LIMIT)
+}
+
+fn document_file(command: &std::process::Command) -> PathBuf {
+    command
+        .get_envs()
+        .find_map(|(name, value)| (name == CONFIG_FILE_ENV).then_some(value))
+        .flatten()
+        .expect("the command names the document file")
+        .into()
 }
 
 fn refused_with_document(exited: &RawExited) -> String {
@@ -192,8 +206,8 @@ fn the_variables_of_today_still_start_the_monitor() {
 }
 
 #[test]
-fn a_document_on_descriptor_3_starts_the_monitor() {
-    if !require_sh() || !require_pdftotext() {
+fn a_document_in_a_file_starts_the_monitor() {
+    if !require_pdftotext() {
         return;
     }
     let exited = run_with_document(&starting_document(), inherited_path(), &[]);
@@ -204,9 +218,6 @@ fn a_document_on_descriptor_3_starts_the_monitor() {
 
 #[test]
 fn a_document_wins_over_the_environment() {
-    if !require_sh() {
-        return;
-    }
     let document = json!({"database_url": UNREACHABLE_DATABASE, "watch_terms": []});
 
     let exited = run_with_document(
@@ -223,9 +234,6 @@ fn a_document_wins_over_the_environment() {
 
 #[test]
 fn config_problems_from_a_document_are_one_fatal_line() {
-    if !require_sh() {
-        return;
-    }
     let document = json!({
         "database_url": "",
         "watch_terms": ["PAULO SANTOS"],
@@ -242,29 +250,31 @@ fn config_problems_from_a_document_are_one_fatal_line() {
 }
 
 #[test]
-fn pdftotext_does_not_inherit_the_document() {
+fn pdftotext_runs_after_the_document_file_is_deleted() {
     if !require_sh() {
         return;
     }
     let bin = tempfile::tempdir().expect("a PATH directory");
-    let state = bin.path().join("descriptor");
+    let state = bin.path().join("document");
     let pdftotext = bin.path().join("pdftotext");
+    let handed = monitor_with_document(&starting_document(), bin.path().into());
     let script = format!(
         "#!/bin/sh\n\
-         if [ -e /proc/self/fd/3 ]; then echo open > '{state}'; else echo closed > '{state}'; fi\n\
+         if [ -e '{document}' ]; then echo present > '{state}'; else echo deleted > '{state}'; fi\n\
          echo 'pdftotext version 24.02.0' >&2\n",
+        document = document_file(&handed.command).display(),
         state = state.display()
     );
     fs::write(&pdftotext, script).expect("write the fake pdftotext");
     fs::set_permissions(&pdftotext, fs::Permissions::from_mode(0o755))
         .expect("make the fake pdftotext executable");
 
-    let exited = run_with_document(&starting_document(), bin.path().into(), &[]);
+    let exited = run_limited(handed.command, EXIT_LIMIT);
 
     let error = refused_with_document(&exited);
     assert!(error.starts_with(LOCK_STEP), "{error}");
     let seen = fs::read_to_string(&state).expect("the fake pdftotext ran");
-    assert_eq!(seen, "closed\n");
+    assert_eq!(seen, "deleted\n");
 }
 
 #[test]

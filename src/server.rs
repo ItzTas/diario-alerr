@@ -418,10 +418,10 @@ mod tests {
         assert_eq!(
             manifest,
             json!({
-                "protocol_version": 2,
+                "protocol_version": 1,
                 "name": "diario",
-                "command": ["diario-alerr", "monitor"],
-                "apk": ["poppler-utils"],
+                "data_version": 2,
+                "resources": {"memory": "512m", "tmp": "320m"},
             })
         );
     }

@@ -72,7 +72,7 @@ fn joined(problems: &[Problem]) -> String {
 }
 
 impl Config {
-    // The SDK reads the hub's descriptor once per process, so the start calls this once.
+    // The SDK reads the hub's document file once per process, so the start calls this once.
     pub fn load(now: DateTime<Utc>) -> Result<Config, InvalidConfig> {
         Self::from_map(sdk_config::load(SETTINGS)?, now)
     }

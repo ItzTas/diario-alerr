@@ -256,7 +256,7 @@ fn collected(text: &Receiver<String>) -> String {
 
 fn handshake_socket(line: &str) -> Option<PathBuf> {
     let fields: Vec<&str> = line.trim().split('|').collect();
-    let ["1", "2", "unix", socket, "grpc"] = fields[..] else {
+    let ["1", "1", "unix", socket, "grpc"] = fields[..] else {
         return None;
     };
     Some(PathBuf::from(socket))
