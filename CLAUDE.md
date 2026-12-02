@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A monitor for monitor-hub. It watches the ALE/RR Official Gazette (the PDF editions published on
 `diarios.al.rr.leg.br`) for a list of names or registration numbers, and records an alert when one
 of them shows up. The hub reads those alerts as events and sends the notifications. The monitor is
-written in Rust on the monitor-hub SDK (`monitor-hub-sdk`, git tag `sdk-rust/v0.7.0`), and speaks
+written in Rust on the monitor-hub SDK (`monitor-hub-sdk`, git tag `sdk-rust/v0.7.1`), and speaks
 the hub's `protocol_version` 1.
 
 The hub's executor runs the image in a container of its own. The image is Alpine with
@@ -70,7 +70,7 @@ skipping.
   start-up checks for it.
 - `sh` with `kill` for the tests that start the binary and signal it.
 - The conformance command for `tests/conformance.rs`: the binary named by `MONITOR_CONFORMANCE`,
-  or else `go install` of `monitor-conformance` at the SDK's Go tag `sdk-go/v0.9.0`, cached under
+  or else `go install` of `monitor-conformance` at the SDK's Go tag `sdk-go/v0.9.1`, cached under
   `~/.cache/monitor-hub/monitor-conformance/`. It fails a monitor whose `Watch` answers
   `UNIMPLEMENTED`.
 
@@ -91,7 +91,7 @@ left with the Go code, so the files are frozen. A difference is a bug in the Rus
 reason to edit a vector.
 
 CI (`.github/workflows/docker.yml`) runs `cargo fmt --check`, clippy and `cargo test --locked`
-against a `postgres:18-alpine` service, with Go 1.27.4 and poppler installed. Then it builds the
+against a `postgres:18-alpine` service, with Go 1.27.2 and poppler installed. Then it builds the
 image for amd64 and arm64, with QEMU for the final stage's `apk` step, and publishes it to
 `ghcr.io` on every run that is not a pull request: pushes to `main`, `v*` tags and manual runs. A
 `v*` tag gets the version tags (`2.4.0` and `2.4`), only the default branch moves `latest`, and
