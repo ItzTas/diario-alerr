@@ -18,7 +18,7 @@ Everything is in English: identifiers, files, SQL, logs and user-facing text.
 
 ```
 .
-├── Cargo.toml                 # package diario-alerr 2.5.0, edition 2024, lib + bin
+├── Cargo.toml                 # package diario-alerr 2.6.0, edition 2024, lib + bin
 ├── Cargo.lock                 # committed; CI and the image build use --locked
 ├── rust-toolchain.toml        # the SDK's channel at sdk-rust/v0.7.0, with rustfmt and clippy
 ├── monitor.json               # the manifest the hub reads: protocol 1, name diario, data_version = the number of migrations, resources
