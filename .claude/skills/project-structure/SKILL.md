@@ -67,7 +67,7 @@ Everything is in English: identifiers, files, SQL, logs and user-facing text.
 ├── .githooks/                 # commit-msg (Conventional Commits) + pre-commit (cargo fmt, cargo test)
 ├── .github/workflows/         # docker.yml: fmt, clippy and tests against Postgres, then the GHCR image
 ├── .prototools                # proto: pins Go for the conformance test
-├── Dockerfile                 # cross-compiled static musl binary, final stage FROM scratch
+├── Dockerfile                 # cross-compiled static musl binary, final stage alpine:3.24 with poppler-utils and /data
 ├── compose.yaml               # development Postgres only, read-only, no capabilities
 └── Makefile                   # check, test, up, down
 ```
@@ -185,8 +185,9 @@ database layer writes.
   nothing. An audit that reads the lock still reports its advisory; look again when sqlx 0.9.1 is
   two weeks old, after 2026-12-02.
 - The image builds on the build machine's platform with `cargo zigbuild` for
-  `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. The final stage has only `COPY`
-  instructions, so no emulation is needed. It copies `monitor.json` and `settings.json` into
-  `/monitor/`, next to the binary. `poppler-utils` is not in the image; the hub installs
-  it from the `apk` list in `monitor.json`.
+  `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. The final stage is
+  `alpine:3.24`: it installs `poppler-utils` with `apk` and creates an empty `/data` owned by
+  `65532:65532`, which needs QEMU for the other platform (`docker/setup-qemu-action` in CI). It
+  copies `monitor.json` and `settings.json` into `/monitor/`, next to the binary, runs as
+  `65532:65532`, and has `ENTRYPOINT ["/monitor/diario-alerr"]` and `CMD ["monitor"]`.
 - Never change the versions pinned in `.prototools`.

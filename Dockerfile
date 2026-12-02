@@ -47,7 +47,12 @@ RUN case "$TARGETARCH" in \
     && mkdir /out \
     && cp "target/${target}/release/diario-alerr" /out/diario-alerr
 
-FROM scratch
+FROM alpine:3.24
+
+# hadolint ignore=DL3018
+RUN apk add --no-cache poppler-utils \
+    && mkdir /data \
+    && chown 65532:65532 /data
 
 COPY monitor.json /monitor/monitor.json
 COPY settings.json /monitor/settings.json
@@ -58,3 +63,4 @@ USER 65532:65532
 HEALTHCHECK NONE
 
 ENTRYPOINT ["/monitor/diario-alerr"]
+CMD ["monitor"]

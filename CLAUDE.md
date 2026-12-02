@@ -10,10 +10,12 @@ of them shows up. The hub reads those alerts as events and sends the notificatio
 written in Rust on the monitor-hub SDK (`monitor-hub-sdk`, git tag `sdk-rust/v0.7.0`), and speaks
 the hub's `protocol_version` 1.
 
-The hub's executor runs the image in a container of its own. The image holds
-`/monitor/monitor.json`, `/monitor/settings.json` and `/monitor/diario-alerr`, the `ENTRYPOINT`.
-Release `1.0.0` was a standalone Go service; its code is gone from the tree, and the tag `v1.0.0`
-stays as the reference for the golden vectors.
+The hub's executor runs the image in a container of its own. The image is Alpine with
+`poppler-utils`, and holds `/monitor/monitor.json`, `/monitor/settings.json` and
+`/monitor/diario-alerr`, the `ENTRYPOINT`, with `CMD ["monitor"]`. It runs as `65532:65532` and has
+an empty `/data` of that owner, which the monitor does not use. Release `1.0.0` was a standalone
+Go service; its code is gone from the tree, and the tag `v1.0.0` stays as the reference for the
+golden vectors.
 
 **Before creating or moving a module, test file, migration or any config/scaffolding file, read
 `.claude/skills/project-structure/SKILL.md`.** It holds the full layout and the persistence
@@ -90,9 +92,10 @@ reason to edit a vector.
 
 CI (`.github/workflows/docker.yml`) runs `cargo fmt --check`, clippy and `cargo test --locked`
 against a `postgres:18-alpine` service, with Go 1.27.4 and poppler installed. Then it builds the
-image for amd64 and arm64 and publishes it to `ghcr.io` on every run that is not a pull request:
-pushes to `main`, `v*` tags and manual runs. A `v*` tag gets the version tags (`2.4.0` and `2.4`),
-only the default branch moves `latest`, and every image gets a `sha-` tag.
+image for amd64 and arm64, with QEMU for the final stage's `apk` step, and publishes it to
+`ghcr.io` on every run that is not a pull request: pushes to `main`, `v*` tags and manual runs. A
+`v*` tag gets the version tags (`2.4.0` and `2.4`), only the default branch moves `latest`, and
+every image gets a `sha-` tag.
 
 ## Configuration
 
@@ -224,8 +227,8 @@ The Go matcher (`internal/gazette/match.go`, last changed in `764b330`) is the s
   connection attempt has 10 s, and sqlx retries a refused connection within them. `pdftotext -v`
   has 5 s, and the whole sequence has 45 s, because the hub kills a monitor that has not answered
   in 60 s.
-- The `pdftotext` check exists because nothing else runs it until a new edition arrives. A hub
-  image without poppler, or with a broken one, shows up as a monitor that does not start instead of
+- The `pdftotext` check exists because nothing else runs it until a new edition arrives. An image
+  without poppler, or with a broken one, shows up as a monitor that does not start instead of
   one that fails on the next edition.
 - Leftover PDFs are files in `TMPDIR` named like the monitor's own downloads (`edition-`, six
   letters or digits, `.pdf`). A process killed during a scan leaves one behind. Only one process
