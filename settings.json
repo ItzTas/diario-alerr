@@ -4,7 +4,7 @@
     {
       "name": "watch_terms",
       "label": "Watch terms",
-      "help": "Names or registration numbers to look for in each edition, one per item. Case, accents and repeated spaces do not matter. In the hub's .env file, separate them with commas.",
+      "help": "Names or registration numbers to look for in each edition, one per item. Case, accents and repeated spaces do not matter. Separate them with commas when set from the environment.",
       "type": "list",
       "items": {"type": "string"},
       "required": true,
@@ -46,7 +46,7 @@
       "default": "https://diarios.al.rr.leg.br/wp-json/wp/v2/media",
       "group": "Connections",
       "editable": false,
-      "reason": "Only the tests change it. On this page it would let anyone with access send the monitor's requests anywhere, so set it in the hub's .env file.",
+      "reason": "Only the tests change it. On this page it would let anyone with access send the monitor's requests anywhere, so it is fixed.",
       "env": "GAZETTE_API_URL"
     }
   ]

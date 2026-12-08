@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A monitor for monitor-hub. It watches the ALE/RR Official Gazette (the PDF editions published on
 `diarios.al.rr.leg.br`) for a list of names or registration numbers, and records an alert when one
 of them shows up. The hub reads those alerts as events and sends the notifications. The monitor is
-written in Rust on the monitor-hub SDK (`monitor-hub-sdk`, git tag `sdk-rust/v0.7.1`), and speaks
+written in Rust on the monitor-hub SDK (`monitor-hub-sdk`, git tag `sdk-rust/v0.10.2`), and speaks
 the hub's `protocol_version` 1.
 
 The hub's executor runs the image in a container of its own. The image is Alpine with
@@ -70,7 +70,7 @@ skipping.
   start-up checks for it.
 - `sh` with `kill` for the tests that start the binary and signal it.
 - The conformance command for `tests/conformance.rs`: the binary named by `MONITOR_CONFORMANCE`,
-  or else `go install` of `monitor-conformance` at the SDK's Go tag `sdk-go/v0.9.1`, cached under
+  or else `go install` of `monitor-conformance` at the SDK's Go tag `sdk-go/v0.12.1`, cached under
   `~/.cache/monitor-hub/monitor-conformance/`. It fails a monitor whose `Watch` answers
   `UNIMPLEMENTED`.
 
@@ -103,11 +103,8 @@ The monitor reads its configuration as one JSON document, which the SDK loads ag
 `settings.json`. When `MONITOR_HUB_CONFIG_FILE` names a file, the SDK reads the document from it
 once and deletes it. Otherwise the SDK builds the same document from the environment, taking each
 field from the variable its `env` names; that is how the tests and a run by hand work. The hub
-always hands over the file. It builds the document from the values saved on its settings page and
-from its own `.env`, where the variables carry the `DIARIO__` prefix (`DIARIO__WATCH_TERMS` and so
-on). The database address can also come from a file: the hub reads the file that
-`DIARIO__DATABASE_URL_FILE` names and puts the address in the document. The monitor never reads a
-`.env` file itself. `.env.example` lists every variable except `GAZETTE_API_URL`, which only the
+always hands over the file, built from the values saved on its settings page; nothing else
+reaches the monitor. The monitor never reads a `.env` file itself. `.env.example` lists every variable except `GAZETTE_API_URL`, which only the
 tests set.
 
 `settings.json` declares five top-level fields, one per variable below. `Document` in
@@ -132,8 +129,8 @@ string` instead. Every problem carries the path of its field.
     Postgres ignores it.
   - Whatever else the URL leaves out, sqlx takes from the `PG*` variables (`PGPORT`, `PGUSER`,
     `PGDATABASE`, `PGOPTIONS`, `PGSSLMODE` and the rest), then the user from the system account.
-    Under the hub the `PG*` variables only arrive when set as `DIARIO__PG*`. They are not fields
-    of `settings.json`: sqlx reads them from the environment.
+    Under the hub the `PG*` variables only arrive as free variables saved on the settings page.
+    They are not fields of `settings.json`: sqlx reads them from the environment.
   - The monitor connects without TLS. `sslmode=disable`, `allow` and `prefer` connect in plain
     text; `require`, `verify-ca` and `verify-full` fail at once.
   - These are refused with `DATABASE_URL is not a valid Postgres address`, which never repeats the
@@ -175,7 +172,7 @@ string` instead. Every problem carries the path of its field.
 - `gazette_api_url`, from `GAZETTE_API_URL`: the gazette's media API address, with its default in
   `settings.json`. Only the tests change it. It is declared `editable: false`, because on the hub's
   settings page it would let anyone with access send the monitor's requests to any address on the
-  hub's network.
+  hub's network. An `editable: false` field needs a `default`.
 
 `validate-settings` checks `database_url` with the same rules as the start (password, host, query
 keys), without connecting, once the rest of the configuration passes.
