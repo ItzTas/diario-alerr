@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   test:
-    name: Vet and test
+    name: Lint and test
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -34,24 +34,42 @@ jobs:
           --health-retries 20
     env:
       TEST_DATABASE_URL: postgres://diario_alerr:diario_alerr@localhost:5432/diario_alerr?sslmode=disable
+      GOPRIVATE: github.com/ItzTas/monitor-hub
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
     steps:
       - uses: actions/checkout@v7
 
+      - name: Give git access to monitor-hub
+        env:
+          MONITOR_HUB_TOKEN: ${{ secrets.MONITOR_HUB_TOKEN }}
+        run: git config --global url."https://x-access-token:${MONITOR_HUB_TOKEN}@github.com/ItzTas/monitor-hub".insteadOf https://github.com/ItzTas/monitor-hub
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: 1.27.2
+          cache: false
 
       - name: Install pdftotext
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
 
-      - name: gofmt
-        run: test -z "$(gofmt -l .)"
+      - name: Install the conformance command
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/ItzTas/monitor-hub/sdk-go/cmd/monitor-conformance@v0.12.1
+          echo "MONITOR_CONFORMANCE=$RUNNER_TEMP/bin/monitor-conformance" >> "$GITHUB_ENV"
 
-      - name: go vet
-        run: go vet ./...
+      - uses: Swatinem/rust-cache@v2.9.3
 
-      - name: go test
-        run: go test -race ./...
+      - name: cargo fmt
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked
 
   image:
     name: Build and publish the image
@@ -71,6 +89,8 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -93,3 +113,5 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          secrets: |
+            monitor_hub_token=${{ secrets.MONITOR_HUB_TOKEN }}
