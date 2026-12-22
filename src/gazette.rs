@@ -495,7 +495,7 @@ mod tests {
         promptly(client.list_editions(after())).await.unwrap();
 
         let agent = received.recv().await.expect("a request").expect("a header");
-        assert_eq!(agent, "diario-alerr/2.6.0");
+        assert_eq!(agent, "diario-alerr/2.6.1");
     }
 
     #[test]
