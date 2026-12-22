@@ -41,9 +41,9 @@
     {
       "name": "gazette_api_url",
       "label": "Gazette API address",
-      "help": "The gazette's WordPress media API.",
+      "help": "The gazette site's edition search.",
       "type": "string",
-      "default": "https://diarios.al.rr.leg.br/wp-json/wp/v2/media",
+      "default": "https://diarios.al.rr.leg.br/api/v1/portal/pesquisa",
       "group": "Connections",
       "editable": false,
       "reason": "Only the tests change it. On this page it would let anyone with access send the monitor's requests anywhere, so it is fixed.",

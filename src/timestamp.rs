@@ -9,7 +9,7 @@ pub fn system_clock() -> Clock {
     Arc::new(Utc::now)
 }
 
-pub(crate) fn parse_wordpress_time(raw: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_time_without_zone(raw: &str) -> Option<DateTime<Utc>> {
     let (at, rest) = date_time(raw.as_bytes())?;
     rest.is_empty().then(|| at.and_utc())
 }
@@ -26,8 +26,16 @@ pub(crate) fn parse_date(raw: &str) -> Option<DateTime<Utc>> {
         .then(|| day.and_time(NaiveTime::MIN).and_utc())
 }
 
-pub(crate) fn format_wordpress_time(at: DateTime<Utc>) -> String {
-    at.format("%Y-%m-%dT%H:%M:%S").to_string()
+// The gazette dates its editions by day, in Roraima's time: UTC-4 all year.
+const GAZETTE_MIDNIGHT: TimeDelta = TimeDelta::hours(4);
+
+pub(crate) fn parse_gazette_day(raw: &str) -> Option<DateTime<Utc>> {
+    parse_date(raw).map(|day| day + GAZETTE_MIDNIGHT)
+}
+
+pub(crate) fn gazette_day_start(at: DateTime<Utc>) -> DateTime<Utc> {
+    let day = (at - GAZETTE_MIDNIGHT).date_naive();
+    day.and_time(NaiveTime::MIN).and_utc() + GAZETTE_MIDNIGHT
 }
 
 fn date_time(input: &[u8]) -> Option<(NaiveDateTime, &[u8])> {
@@ -107,7 +115,9 @@ mod tests {
     use chrono::{DateTime, Utc};
     use serde::Deserialize;
 
-    use super::{format_wordpress_time, parse_date, parse_rfc3339, parse_wordpress_time};
+    use super::{
+        gazette_day_start, parse_date, parse_gazette_day, parse_rfc3339, parse_time_without_zone,
+    };
     use crate::golden::golden;
 
     #[derive(Deserialize)]
@@ -122,14 +132,14 @@ mod tests {
     }
 
     #[test]
-    fn wordpress_time_matches_go() {
+    fn time_without_zone_matches_go() {
         let cases: Vec<DateCase> = golden!("date_gmt.json");
         assert!(!cases.is_empty());
         for case in &cases {
             assert_eq!(
-                parse_wordpress_time(&case.input),
+                parse_time_without_zone(&case.input),
                 case.output.as_deref().map(utc),
-                "parse_wordpress_time({:?})",
+                "parse_time_without_zone({:?})",
                 case.input
             );
         }
@@ -140,33 +150,33 @@ mod tests {
         type Parser = fn(&str) -> Option<DateTime<Utc>>;
         let cases: [(Parser, &str, Option<&str>); 28] = [
             (
-                parse_wordpress_time,
+                parse_time_without_zone,
                 "2026-11-06T20:23:18,5",
                 Some("2026-11-06T20:23:18.5Z"),
             ),
             (
-                parse_wordpress_time,
+                parse_time_without_zone,
                 "2026-11-06T20:23:18.1234567899",
                 Some("2026-11-06T20:23:18.123456789Z"),
             ),
             (
-                parse_wordpress_time,
+                parse_time_without_zone,
                 "0000-01-01T00:00:00",
                 Some("0000-01-01T00:00:00Z"),
             ),
             (
-                parse_wordpress_time,
+                parse_time_without_zone,
                 "2024-02-29T00:00:00",
                 Some("2024-02-29T00:00:00Z"),
             ),
-            (parse_wordpress_time, "2026-11-06T20:23:18.", None),
-            (parse_wordpress_time, "2026-11-06T20:23:18.a", None),
-            (parse_wordpress_time, "2026-11-06T120:23:18", None),
-            (parse_wordpress_time, "2026-11-06T 8:23:18", None),
-            (parse_wordpress_time, "2026-1-06T20:23:18", None),
-            (parse_wordpress_time, "2026-11-6T20:23:18", None),
-            (parse_wordpress_time, "2026-11-06T20:3:18", None),
-            (parse_wordpress_time, "+026-11-06T20:23:18", None),
+            (parse_time_without_zone, "2026-11-06T20:23:18.", None),
+            (parse_time_without_zone, "2026-11-06T20:23:18.a", None),
+            (parse_time_without_zone, "2026-11-06T120:23:18", None),
+            (parse_time_without_zone, "2026-11-06T 8:23:18", None),
+            (parse_time_without_zone, "2026-1-06T20:23:18", None),
+            (parse_time_without_zone, "2026-11-6T20:23:18", None),
+            (parse_time_without_zone, "2026-11-06T20:3:18", None),
+            (parse_time_without_zone, "+026-11-06T20:23:18", None),
             (
                 parse_rfc3339,
                 "2026-11-01T08:30:00,5Z",
@@ -202,14 +212,18 @@ mod tests {
     }
 
     #[test]
-    fn wordpress_format_drops_the_fraction() {
+    fn gazette_days_start_at_midnight_in_roraima() {
+        let cases = [
+            ("2026-11-18T14:42:47Z", "2026-11-18T04:00:00Z"),
+            ("2026-11-18T04:00:00Z", "2026-11-18T04:00:00Z"),
+            ("2026-11-18T03:59:59Z", "2026-11-17T04:00:00Z"),
+        ];
+        for (at, start) in cases {
+            assert_eq!(gazette_day_start(utc(at)), utc(start), "{at}");
+        }
         assert_eq!(
-            format_wordpress_time(utc("2026-11-01T10:00:00.999Z")),
-            "2026-11-01T10:00:00"
-        );
-        assert_eq!(
-            format_wordpress_time(utc("0987-01-02T03:04:05Z")),
-            "0987-01-02T03:04:05"
+            parse_gazette_day("2026-11-18"),
+            Some(utc("2026-11-18T04:00:00Z"))
         );
     }
 }

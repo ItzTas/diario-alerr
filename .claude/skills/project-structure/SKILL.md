@@ -28,12 +28,11 @@ Everything is in English: identifiers, files, SQL, logs and user-facing text.
 │   ├── lib.rs                 # module declarations only
 │   ├── app.rs                 # start-up: config, pdftotext check, lock, PDF sweep, migrations, first-read seq, prepare, serve
 │   ├── config.rs              # the configuration document: Document mirrors settings.json, every problem with its path, the Go release's messages
-│   ├── timestamp.rs           # Clock; parsing and formatting times with the Go release's rules
+│   ├── timestamp.rs           # Clock; parsing times with the Go release's rules; the gazette's days
 │   ├── domain.rs              # Edition, Alert, gazette constants
 │   ├── text.rs                # normalize, find_terms, Hits, the snippet
 │   ├── alerts.rs              # welcome_alert, edition_alert
-│   ├── gazette.rs             # media API client, listing query, GazetteError
-│   ├── gazette/html.rs        # HTML entity decoding as Go's html.UnescapeString does it
+│   ├── gazette.rs             # client of the gazette site's search, GazetteError
 │   ├── pdf.rs                 # download to a temporary file, pdftotext, its start-up check, leftover sweep
 │   ├── store.rs               # Store: the queries, StoreError, the signal after an alert's commit
 │   ├── store/
@@ -148,7 +147,7 @@ database layer writes.
   the built binary (`env!("CARGO_BIN_EXE_diario-alerr")`).
 - `tests/support/` is shared by every integration test file through `mod support;`, and its
   `mod.rs` carries `#![allow(dead_code)]` because no single test file uses all of it. One file per
-  subject: `gazette_site.rs` (fake WordPress site), `pdf.rs` (a hand-written PDF),
+  subject: `gazette_site.rs` (fake gazette site), `pdf.rs` (a hand-written PDF),
   `fake_gazette.rs` (a `Gazette` for cycle tests), `process.rs` (starts the binary, reads the
   handshake, sends signals), `postgres.rs` (the throwaway Postgres), `schema.rs` (catalog
   snapshots and goose-era databases) and `proxy.rs` (a TCP proxy that can stop forwarding).

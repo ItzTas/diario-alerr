@@ -11,7 +11,6 @@ name = "diario_alerr"
 anyhow = "1.0.104"
 chrono = { version = "0.4.45", default-features = false, features = ["now"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
-htmlize = { version = "=1.1.0", default-features = false, features = ["entities"] }
 monitor-hub-sdk = { git = "https://github.com/ItzTas/monitor-hub", tag = "sdk-rust/v0.12.2" }
 prost-types = "0.14.4"
 regex = "1.13.1"

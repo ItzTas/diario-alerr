@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::text::{TooLong, term_pattern};
-use crate::timestamp::{parse_date, parse_rfc3339, parse_wordpress_time};
+use crate::timestamp::{parse_date, parse_rfc3339, parse_time_without_zone};
 
 pub(crate) const SETTINGS: &str = include_str!("../settings.json");
 
@@ -188,7 +188,7 @@ fn parse_start_after(raw: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, Con
     if raw.is_empty() {
         return Ok(now - TimeDelta::hours(72));
     }
-    [parse_rfc3339, parse_wordpress_time, parse_date]
+    [parse_rfc3339, parse_time_without_zone, parse_date]
         .iter()
         .find_map(|parse| parse(raw))
         .ok_or_else(|| ConfigError::InvalidStartAfter(raw.to_owned()))
@@ -308,7 +308,7 @@ mod tests {
     }
 
     const DATABASE: (&str, &str) = ("DATABASE_URL", "postgres://x@db/diario");
-    const DECLARED_GAZETTE: &str = "https://diarios.al.rr.leg.br/wp-json/wp/v2/media";
+    const DECLARED_GAZETTE: &str = "https://diarios.al.rr.leg.br/api/v1/portal/pesquisa";
 
     fn utc(raw: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(raw).unwrap().to_utc()

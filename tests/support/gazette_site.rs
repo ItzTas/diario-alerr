@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,20 +10,32 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::NaiveDate;
 use futures_util::stream::{self, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-const WORDPRESS_LAYOUT: &str = "%Y-%m-%dT%H:%M:%S";
+const PER_PAGE: usize = 10;
 
 #[derive(Clone, Debug)]
 pub struct SiteEdition {
     pub id: i64,
-    pub published: DateTime<Utc>,
-    pub title: String,
+    pub day: NaiveDate,
+    pub number: i64,
+    pub letter: &'static str,
     pub pages: Vec<String>,
+}
+
+// The real archive starts decades ago, so its search is never empty.
+fn oldest_edition() -> SiteEdition {
+    SiteEdition {
+        id: 1,
+        day: NaiveDate::from_ymd_opt(1992, 1, 2).expect("a day"),
+        number: 1,
+        letter: "",
+        pages: vec![],
+    }
 }
 
 pub struct GazetteSite {
@@ -38,7 +51,8 @@ struct Site {
 }
 
 impl GazetteSite {
-    pub async fn start(editions: Vec<SiteEdition>) -> GazetteSite {
+    pub async fn start(mut editions: Vec<SiteEdition>) -> GazetteSite {
+        editions.push(oldest_edition());
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind the fake gazette site");
@@ -50,7 +64,7 @@ impl GazetteSite {
             stalled: AtomicBool::new(false),
         });
         let router = Router::new()
-            .route("/media", get(media))
+            .route("/pesquisa", get(search))
             .route("/pdf/{id}", get(pdf))
             .with_state(Arc::clone(&site));
         let server = tokio::spawn(async move {
@@ -62,7 +76,7 @@ impl GazetteSite {
     }
 
     pub fn api_url(&self) -> String {
-        format!("{}/media", self.site.base_url)
+        format!("{}/pesquisa", self.site.base_url)
     }
 
     pub fn pdf_url(&self, id: i64) -> String {
@@ -98,41 +112,45 @@ impl Site {
     }
 }
 
-async fn media(State(site): State<Arc<Site>>, uri: Uri) -> Response {
+async fn search(State(site): State<Arc<Site>>, uri: Uri) -> Response {
     lock(&site.queries).push(uri.query().unwrap_or_default().to_owned());
     if site.is_stalled() {
-        return ([("X-WP-TotalPages", "1")], never_ending(b"[")).into_response();
+        return never_ending(b"{").into_response();
     }
-    let after = after(&uri);
-    let items: Vec<Value> = lock(&site.editions)
+    let Query(params) = Query::<HashMap<String, String>>::try_from_uri(&uri).unwrap_or_default();
+    if params.get("q").is_none_or(String::is_empty) {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    let page = params
+        .get("page")
+        .and_then(|page| page.parse().ok())
+        .unwrap_or(1);
+    listing(&site, page).to_string().into_response()
+}
+
+fn listing(site: &Site, page: usize) -> Value {
+    let mut editions = lock(&site.editions).clone();
+    editions.sort_by_key(|edition| Reverse((edition.day, edition.id)));
+    let data: Vec<Value> = editions
         .iter()
-        .filter(|edition| edition.published > after)
+        .skip((page - 1) * PER_PAGE)
+        .take(PER_PAGE)
         .map(|edition| {
             json!({
                 "id": edition.id,
-                "date_gmt": edition.published.format(WORDPRESS_LAYOUT).to_string(),
-                "source_url": site.pdf_url(edition.id),
-                "title": {"rendered": edition.title},
+                "numero": edition.number,
+                "letra": edition.letter,
+                "edicao": format!("{}{}", edition.number, edition.letter),
+                "data_publicacao": edition.day.to_string(),
+                "suplementar": !edition.letter.is_empty(),
+                "url": site.pdf_url(edition.id),
             })
         })
         .collect();
-    ([("X-WP-TotalPages", "1")], media_body(items)).into_response()
-}
-
-fn after(uri: &Uri) -> DateTime<Utc> {
-    Query::<HashMap<String, String>>::try_from_uri(uri)
-        .ok()
-        .and_then(|Query(params)| {
-            NaiveDateTime::parse_from_str(params.get("after")?, WORDPRESS_LAYOUT).ok()
-        })
-        .map_or(DateTime::<Utc>::MIN_UTC, |after| after.and_utc())
-}
-
-fn media_body(items: Vec<Value>) -> String {
-    if items.is_empty() {
-        return "null\n".to_owned();
-    }
-    format!("{}\n", Value::Array(items))
+    json!({
+        "data": data,
+        "meta": {"current_page": page, "last_page": editions.len().div_ceil(PER_PAGE)},
+    })
 }
 
 async fn pdf(State(site): State<Arc<Site>>, Path(id): Path<String>) -> Response {

@@ -446,8 +446,6 @@ async fn sigterm_during_a_cycle_exits_within_two_seconds() {
         || !site.queries().is_empty(),
     )
     .await;
-    let query = &site.queries()[0];
-    assert!(query.contains("after=2026-11-01T10%3A00%3A00"), "{query}");
 
     let signalled = Instant::now();
     terminate(&mut spawned.child);

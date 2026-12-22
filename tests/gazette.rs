@@ -4,20 +4,16 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Query;
-use axum::http::{HeaderValue, StatusCode, Uri};
-use axum::response::IntoResponse;
+use axum::http::StatusCode;
 use axum::routing::get;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use diario_alerr::domain::Edition;
 use diario_alerr::gazette::{Client, GazetteError, HTTP_TIMEOUT};
 use futures_util::stream::{self, StreamExt};
-use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -51,11 +47,26 @@ fn utc(raw: &str) -> DateTime<Utc> {
         .to_utc()
 }
 
+fn day(raw: &str) -> NaiveDate {
+    raw.parse().expect("a day")
+}
+
+fn blank_edition(id: i64, raw_day: &str, number: i64, letter: &'static str) -> SiteEdition {
+    SiteEdition {
+        id,
+        day: day(raw_day),
+        number,
+        letter,
+        pages: vec![],
+    }
+}
+
 fn edition_five() -> SiteEdition {
     SiteEdition {
         id: 5,
-        published: utc("2026-11-06T20:00:00Z"),
-        title: "DIARIO-ALE-RR-ED.-5".to_owned(),
+        day: day("2026-11-06"),
+        number: 4763,
+        letter: "",
         pages: vec![
             "Mesa Diretora".to_owned(),
             "Nomeacao de PAULO SANTOS".to_owned(),
@@ -113,83 +124,69 @@ fn fake_pdf_matches_go() {
 }
 
 #[tokio::test]
-async fn list_editions_follows_pagination() {
-    let queries = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&queries);
-    let router = Router::new().route(
-        "/",
-        get(move |uri: Uri| {
-            let recorded = Arc::clone(&recorded);
-            async move {
-                recorded
-                    .lock()
-                    .unwrap()
-                    .push(uri.query().unwrap_or_default().to_owned());
-                let Query(params) = Query::<HashMap<String, String>>::try_from_uri(&uri).unwrap();
-                let page = &params["page"];
-                let body = json!([{
-                    "id": page.parse::<i64>().unwrap(),
-                    "date_gmt": format!("2026-11-0{page}T10:00:00"),
-                    "source_url": format!("https://x/{page}.pdf"),
-                    "title": {"rendered": format!("ED &#8211; {page}")},
-                }]);
-                ([("X-WP-TotalPages", "2")], body.to_string())
-            }
-        }),
-    );
-    let server = serve(router).await;
-    let client = Client::new(server.url.clone(), HTTP_TIMEOUT).unwrap();
+async fn list_editions_reads_the_pages_back_to_the_cursors_day_in_publication_order() {
+    let mut editions: Vec<SiteEdition> = (1..=25)
+        .map(|n| blank_edition(100 + n, &format!("2026-10-{n:02}"), 4700 + n, ""))
+        .collect();
+    editions.push(blank_edition(90, "2026-10-20", 4720, "A"));
+    let site = GazetteSite::start(editions).await;
+    let client = Client::new(site.api_url(), HTTP_TIMEOUT).unwrap();
 
-    let editions = client
-        .list_editions(utc("2026-10-31T00:00:00Z"))
+    let listed = client
+        .list_editions(utc("2026-10-12T14:42:47Z"))
         .await
         .unwrap();
 
+    let titles: Vec<&str> = listed
+        .iter()
+        .map(|edition| edition.title.as_str())
+        .collect();
     assert_eq!(
-        editions,
+        titles,
         [
-            Edition {
-                id: 1,
-                published: utc("2026-11-01T10:00:00Z"),
-                url: "https://x/1.pdf".to_owned(),
-                title: "ED – 1".to_owned(),
-            },
-            Edition {
-                id: 2,
-                published: utc("2026-11-02T10:00:00Z"),
-                url: "https://x/2.pdf".to_owned(),
-                title: "ED – 2".to_owned(),
-            },
+            "No. 4712",
+            "No. 4713",
+            "No. 4714",
+            "No. 4715",
+            "No. 4716",
+            "No. 4717",
+            "No. 4718",
+            "No. 4719",
+            "No. 4720",
+            "No. 4720A",
+            "No. 4721",
+            "No. 4722",
+            "No. 4723",
+            "No. 4724",
+            "No. 4725",
         ]
     );
-    let queries = queries.lock().unwrap();
-    assert_eq!(queries.len(), 2, "{queries:?}");
-    assert!(
-        queries[0].contains("after=2026-10-31T00%3A00%3A00"),
-        "{queries:?}"
+    assert_eq!(
+        listed[0],
+        Edition {
+            id: 112,
+            published: utc("2026-10-12T04:00:00Z"),
+            url: site.pdf_url(112),
+            title: "No. 4712".to_owned(),
+        }
     );
-    assert!(
-        queries[0].contains("mime_type=application%2Fpdf"),
-        "{queries:?}"
+    assert_eq!(
+        site.queries(),
+        ["q=de&ordem=data&page=1", "q=de&ordem=data&page=2"]
     );
 }
 
 #[tokio::test]
-async fn list_editions_rejects_an_unreadable_date() {
-    let router = Router::new().route(
-        "/",
-        get(|| async { r#"[{"id": 7, "date_gmt": "yesterday"}]"# }),
-    );
-    let server = serve(router).await;
-    let client = Client::new(server.url.clone(), HTTP_TIMEOUT).unwrap();
+async fn list_editions_is_empty_when_nothing_is_newer_than_the_cursor() {
+    let site = GazetteSite::start(vec![edition_five()]).await;
+    let client = Client::new(site.api_url(), HTTP_TIMEOUT).unwrap();
 
-    let error = client.list_editions(Utc::now()).await.unwrap_err();
+    let listed = client
+        .list_editions(utc("2026-11-07T20:00:00Z"))
+        .await
+        .unwrap();
 
-    assert!(
-        matches!(error, GazetteError::Date { edition: 7, .. }),
-        "{error}"
-    );
-    assert!(error.to_string().contains("edition 7"), "{error}");
+    assert_eq!(listed, []);
 }
 
 #[tokio::test]
@@ -201,74 +198,6 @@ async fn list_editions_accepts_only_200() {
     let error = client.list_editions(Utc::now()).await.unwrap_err();
 
     assert!(error.to_string().contains("204 No Content"), "{error}");
-}
-
-#[tokio::test]
-async fn an_unusable_total_pages_header_means_one_page() {
-    for header in [None, Some(""), Some("abc"), Some("2.5"), Some("0x2")] {
-        let requests = Arc::new(Mutex::new(0));
-        let counted = Arc::clone(&requests);
-        let router = Router::new().route(
-            "/",
-            get(move || {
-                let counted = Arc::clone(&counted);
-                async move {
-                    *counted.lock().unwrap() += 1;
-                    let mut response =
-                        r#"[{"id": 1, "date_gmt": "2026-11-01T10:00:00"}]"#.into_response();
-                    if let Some(value) = header {
-                        response
-                            .headers_mut()
-                            .insert("X-WP-TotalPages", HeaderValue::from_static(value));
-                    }
-                    response
-                }
-            }),
-        );
-        let server = serve(router).await;
-        let client = Client::new(server.url.clone(), HTTP_TIMEOUT).unwrap();
-
-        let editions = client
-            .list_editions(utc("2026-10-31T00:00:00Z"))
-            .await
-            .unwrap();
-
-        assert_eq!(editions.len(), 1, "{header:?}");
-        assert_eq!(*requests.lock().unwrap(), 1, "{header:?}");
-    }
-}
-
-#[tokio::test]
-async fn list_editions_reads_the_gazette_site_after_the_cursor() {
-    let site = GazetteSite::start(vec![edition_five()]).await;
-    site.publish(SiteEdition {
-        id: 6,
-        published: utc("2026-11-07T20:00:00Z"),
-        title: "ED &#8211; 6".to_owned(),
-        pages: vec![],
-    });
-    let client = Client::new(site.api_url(), HTTP_TIMEOUT).unwrap();
-
-    let recent = client
-        .list_editions(utc("2026-11-06T20:00:00Z"))
-        .await
-        .unwrap();
-    let none = client
-        .list_editions(utc("2026-11-07T20:00:00Z"))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        recent,
-        [Edition {
-            id: 6,
-            published: utc("2026-11-07T20:00:00Z"),
-            url: site.pdf_url(6),
-            title: "ED – 6".to_owned(),
-        }]
-    );
-    assert_eq!(none, []);
-    assert_eq!(site.queries().len(), 2);
 }
 
 #[tokio::test]
@@ -329,7 +258,7 @@ async fn stalled_listing_fails_within_the_client_timeout() {
     let error = result.unwrap_err();
     assert_timeout(&error);
     assert!(
-        error.to_string().starts_with("decode media list: "),
+        error.to_string().starts_with("decode edition list: "),
         "{error}"
     );
     assert_eq!(site.queries().len(), 1);
@@ -354,7 +283,7 @@ async fn a_broken_listing_body_reads_as_a_decode_error() {
     let error = client.list_editions(Utc::now()).await.unwrap_err();
 
     assert!(
-        error.to_string().starts_with("decode media list: "),
+        error.to_string().starts_with("decode edition list: "),
         "{error}"
     );
     assert!(error.source().is_some(), "{error}");
@@ -368,7 +297,7 @@ async fn a_stalled_site_sends_headers_and_a_first_chunk_then_nothing() {
 
     for (url, first_chunk) in [
         (site.pdf_url(5), &b"%PDF-1.4\n"[..]),
-        (site.api_url(), &b"["[..]),
+        (site.api_url(), &b"{"[..]),
     ] {
         let mut response = http.get(&url).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);

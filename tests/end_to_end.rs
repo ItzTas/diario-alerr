@@ -34,11 +34,12 @@ fn now() -> DateTime<Utc> {
     utc("2026-11-09T12:00:00Z")
 }
 
-fn site_edition(id: i64, published: &str, title: &str, pages: &[&str]) -> SiteEdition {
+fn site_edition(id: i64, day: &str, pages: &[&str]) -> SiteEdition {
     SiteEdition {
         id,
-        published: utc(published),
-        title: title.to_owned(),
+        day: day.parse().expect("a day"),
+        number: id,
+        letter: "",
         pages: pages.iter().map(|page| (*page).to_owned()).collect(),
     }
 }
@@ -78,13 +79,8 @@ async fn monitor_alerts_when_a_name_appears() {
         return;
     };
     let site = GazetteSite::start(vec![
-        site_edition(501, "2026-11-02T10:00:00Z", "ED 501", &["Nada aqui"]),
-        site_edition(
-            502,
-            "2026-11-03T10:00:00Z",
-            "ED 502",
-            &["Sumario", "Nomeacao de PAULO SANTOS"],
-        ),
+        site_edition(501, "2026-11-02", &["Nada aqui"]),
+        site_edition(502, "2026-11-03", &["Sumario", "Nomeacao de PAULO SANTOS"]),
     ])
     .await;
     let monitor = prepared(&db.url, &site, "Paulo Santos", now()).await;
@@ -100,7 +96,7 @@ async fn monitor_alerts_when_a_name_appears() {
         titles,
         [
             "ALE/RR Official Gazette monitor started",
-            "Your name appeared in the ALE/RR Official Gazette: ED 502",
+            "Your name appeared in the ALE/RR Official Gazette: No. 502",
         ]
     );
     assert_eq!(
@@ -122,20 +118,13 @@ async fn monitor_remembers_what_it_saw_across_restarts() {
     let Some(db) = migrated_database().await else {
         return;
     };
-    let site = GazetteSite::start(vec![site_edition(
-        601,
-        "2026-11-02T10:00:00Z",
-        "ED 601",
-        &["PAULO SANTOS"],
-    )])
-    .await;
+    let site = GazetteSite::start(vec![site_edition(601, "2026-11-02", &["PAULO SANTOS"])]).await;
     let first = prepared(&db.url, &site, "PAULO SANTOS", now()).await;
     assert_eq!(first.run_cycle().await, CycleOutcome::Complete);
 
     site.publish(site_edition(
         602,
-        "2026-11-04T10:00:00Z",
-        "ED 602",
+        "2026-11-04",
         &["PAULO SANTOS aparece de novo"],
     ));
     let restarted = prepared(&db.url, &site, "PAULO SANTOS", now() + TimeDelta::hours(1)).await;
@@ -147,11 +136,6 @@ async fn monitor_remembers_what_it_saw_across_restarts() {
         .map(|stored| stored.alert.id)
         .collect();
     assert_eq!(ids, ["welcome", "edition-601", "edition-602"]);
-    let last_query = site.queries().pop().expect("a listing query");
-    assert!(
-        last_query.contains("after=2026-11-01T10%3A00%3A00"),
-        "{last_query}"
-    );
 }
 
 fn alert(id: &str, published: DateTime<Utc>) -> Alert {
@@ -320,8 +304,7 @@ async fn the_hubs_first_read_leaves_the_first_cycle_for_the_next_one() {
     seeded_store(&db.url).await;
     let site = GazetteSite::start(vec![site_edition(
         702,
-        "2026-11-03T10:00:00Z",
-        "ED 702",
+        "2026-11-03",
         &["Nomeacao de PAULO SANTOS"],
     )])
     .await;
@@ -371,8 +354,7 @@ async fn watch_signals_at_once_and_after_each_recorded_alert() {
 
     site.publish(site_edition(
         702,
-        "2026-11-03T10:00:00Z",
-        "ED 702",
+        "2026-11-03",
         &["Nomeacao de PAULO SANTOS"],
     ));
     let announced = signal_after_a_cycle(&spawned.socket, &mut stream, seeded).await;

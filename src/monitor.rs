@@ -384,7 +384,7 @@ mod tests {
             events,
             [
                 logged(&[
-                    ("error", "error field: media list: more than 1 pages"),
+                    ("error", "error field: edition list: more than 1 pages"),
                     ("level", "WARN"),
                     ("message", "could not list editions"),
                 ]),
@@ -476,7 +476,7 @@ mod tests {
         );
         assert_eq!(
             listing_failed(&GazetteError::TooManyPages { limit: 1 }),
-            "could not list editions: media list: more than 1 pages"
+            "could not list editions: edition list: more than 1 pages"
         );
         assert_eq!(
             read_failed(
