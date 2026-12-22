@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A monitor for monitor-hub. It watches the ALE/RR Official Gazette (the PDF editions published on
 `diarios.al.rr.leg.br`) for a list of names or registration numbers, and records an alert when one
 of them shows up. The hub reads those alerts as events and sends the notifications. The monitor is
-written in Rust on the monitor-hub SDK (`monitor-hub-sdk`, git tag `sdk-rust/v0.10.2`), and speaks
+written in Rust on the monitor-hub SDK (`monitor-hub-sdk`, git tag `sdk-rust/v0.12.2`), and speaks
 the hub's `protocol_version` 1.
 
 The hub's executor runs the image in a container of its own. The image is Alpine with
@@ -70,7 +70,7 @@ skipping.
   start-up checks for it.
 - `sh` with `kill` for the tests that start the binary and signal it.
 - The conformance command for `tests/conformance.rs`: the binary named by `MONITOR_CONFORMANCE`,
-  or else `go install` of `monitor-conformance` at the SDK's Go tag `sdk-go/v0.12.1`, cached under
+  or else `go install` of `monitor-conformance` at the SDK's Go tag `sdk-go/v0.14.2`, cached under
   `~/.cache/monitor-hub/monitor-conformance/`. It fails a monitor whose `Watch` answers
   `UNIMPLEMENTED`.
 
